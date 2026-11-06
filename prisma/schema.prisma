@@ -1,0 +1,332 @@
+datasource db {
+  provider   = "postgresql"
+  url        = env("ORDERS_DATABASE_URL")
+  extensions = [pg_trgm]
+}
+
+generator client {
+  provider        = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+enum OrderStatus {
+  DRAFT
+  CREDIT_HOLD
+  PRICE_HOLD
+  PENDING_INVENTORY
+  DISCREPANCY_FLAGGED
+  RECHECK
+  VERIFIED
+  LOADING
+  LOAD_CHECKED
+  COMPLETED_COUNTER
+  ASSIGNED_TO_VEHICLE
+  OUT_FOR_DELIVERY
+  DELIVERED
+  RETURNED_TO_DEPOT
+  CANCELLED
+}
+
+enum OrderPriority {
+  URGENT
+  STANDARD
+}
+
+enum CreditStatus {
+  APPROVED
+  WARNED
+  BLOCKED
+  OVERRIDDEN
+}
+
+enum DiscrepancyReason {
+  DAMAGED
+  SHORTAGE
+  WRONG_BRAND_BATCH
+  EXPIRED
+}
+
+enum SalesChannel {
+  INSTITUTIONAL
+  RETAIL
+  LULU
+}
+
+enum OverrideStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  WITHDRAWN
+}
+
+// Where the price a line's rate is checked against came from
+enum PriceSource {
+  CUSTOMER
+  LEVEL
+  NONE
+}
+
+// Why a line is billed at a rate other than the price that applies
+enum RateReason {
+  CUSTOMER_AGREED
+  COMPETITOR
+  BULK
+  CLEARANCE
+  DAMAGED_PACK
+  LIST_OUTDATED
+  SCHEME
+  NO_LIST_PRICE
+  OTHER
+}
+
+// Why the invoice carries a discount
+enum DiscountReason {
+  PROMPT_PAYMENT
+  CUSTOMER_AGREED
+  SHORT_OR_DAMAGED
+  ROUNDING
+  SCHEME
+  OTHER
+}
+
+/// INSTITUTIONAL, CASH_AND_CARRY, RETAIL and LULU are price lists. MRP is the item's MRP, not a list.
+enum PriceLevel {
+  INSTITUTIONAL
+  CASH_AND_CARRY
+  RETAIL
+  LULU
+  MRP
+}
+
+model SalesOrder {
+  id                     String           @id @default(uuid())
+  companyId              String           @default("CTL") // CTL or FS
+  orderNo                String // Unique per company: each book numbers its own orders
+  invoiceNo              String?          @unique
+  channel                SalesChannel     @default(INSTITUTIONAL)
+  channelReason          String? // Why this order is not on the customer's own channel
+  seriesPrefix           String           @default("CW") // CW, CR, CLU, FW, FR, FLU
+  sisterCompany          String? // Buyer company when the customer is the sister's ledger
+  customerId             String
+  customerName           String
+  customerGstin          String?
+  billingAgentId         String
+  billingOwnerId         String?
+  inventoryCheckerId     String?
+  priceLevel             PriceLevel
+  status                 OrderStatus      @default(DRAFT)
+  priority               OrderPriority    @default(STANDARD)
+  wantedBy               DateTime?        @db.Date
+  deliveryRequired       Boolean          @default(true)
+  deliveryTripId         String?
+  // Snapshots for what screens and the audit trail name; logistics-dispatch-service owns the trip
+  tripNumber             String?
+  vehicleReg             String?
+  tripStopPriority       Int?
+  placeOfSupply          String
+  isInterState           Boolean          @default(false)
+  subtotal               Decimal          @db.Decimal(12, 2)
+  cgstAmount             Decimal          @db.Decimal(12, 2)
+  sgstAmount             Decimal          @db.Decimal(12, 2)
+  igstAmount             Decimal          @db.Decimal(12, 2)
+  extraCharges           Decimal          @default(0) @db.Decimal(10, 2)
+  // One invoice discount after tax: GST stays on the full taxable value, and grandTotal already includes it
+  discountAmount         Decimal          @default(0) @db.Decimal(12, 2)
+  discountReason         DiscountReason?
+  discountNote           String?
+  roundOff               Decimal          @default(0) @db.Decimal(6, 2)
+  grandTotal             Decimal          @db.Decimal(12, 2)
+  // Why the order needs the supervisor. Wording billing may read: never a cost
+  priceHoldReasons       String[]         @default([])
+  // The supervisor's approval: { by, at, note, lines: [{ itemId, rate }], discount }
+  priceApproval          Json?
+  paymentMode            String?
+  paymentReference       String?
+  amountReceived         Decimal          @default(0) @db.Decimal(12, 2)
+  creditAmount           Decimal          @default(0) @db.Decimal(12, 2)
+  creditStatus           CreditStatus?
+  creditReasons          Json?
+  creditRequestNote      String?
+  creditOverrideApproved Boolean          @default(false)
+  creditOverrideBy       String?
+  creditOverrideNote     String?
+  creditApprovedAmount   Decimal?         @db.Decimal(12, 2)
+  // Counter checkout (receipt minted by customer-receivables-service)
+  receiptId              String?
+  receiptNo              String?
+  paymentComponents      Json?
+  cashTendered           Decimal?         @db.Decimal(12, 2)
+  changeReturned         Decimal?         @db.Decimal(12, 2)
+  completedAt            DateTime?
+  completedBy            String? // Who took the counter payment
+  // First release or counter completion. An order with this set is a supply, whatever truck it is on now
+  releasedAt             DateTime?
+  invoicedAt             DateTime?
+  dueDate                DateTime?        @db.Date
+  podPhotoUrl            String?
+  podReceiverName        String?
+  podNotes               String?
+  podGeo                 String?
+  deliveredByDriverId    String?
+  deliveredAt            DateTime?
+  discrepancyNote        String?
+  discrepancyFlaggedAt   DateTime?
+  // Every reason the godown flagged on this order, kept after billing edits the lines
+  discrepancyReasons     DiscrepancyReason[] @default([])
+  recheckReason          String?
+  recheckRequestedBy     String?
+  recheckRequestedAt     DateTime?
+  revokedAt              DateTime?
+  cancelReason           String?
+  cancelledAt            DateTime?
+  einvoice               Json?
+  ewayBill               Json?
+  sourceDocumentId       String? // The document this order was created from; repeats return this order
+  items                  OrderItem[]
+  auditLogs              OrderAuditLog[]
+  creditOverrides        CreditOverride[]
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+
+  @@unique([companyId, orderNo])
+  // NULLs are distinct, so ordinary orders are unaffected
+  @@unique([companyId, sourceDocumentId])
+  @@index([companyId, createdAt(sort: Desc)])
+  @@index([companyId, status, createdAt(sort: Desc)])
+  @@index([companyId, status, deliveredAt(sort: Desc)])
+  @@index([companyId, deliveryRequired, status, createdAt(sort: Desc)])
+  @@index([companyId, customerId, createdAt(sort: Desc)])
+  @@index([companyId, priority, createdAt(sort: Desc)])
+  @@index([companyId, channel, createdAt(sort: Desc)])
+  @@index([companyId, paymentMode, createdAt(sort: Desc)])
+  @@index([companyId, invoicedAt(sort: Desc)])
+  @@index([companyId, channel, invoicedAt(sort: Desc)]) // Sales register by channel
+  @@index([companyId, deliveredAt(sort: Desc)]) // Dashboard: deliveries in a period
+  @@index([companyId, completedAt(sort: Desc)])
+  @@index([companyId, deliveryTripId])
+  @@index([sisterCompany, invoicedAt(sort: Desc)])
+  @@index([orderNo(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_order_no_trgm")
+  @@index([invoiceNo(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_invoice_no_trgm")
+  @@index([customerName(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_customer_name_trgm")
+  @@index([receiptNo(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_receipt_no_trgm")
+  @@map("sales_orders")
+}
+
+model OrderItem {
+  id                String             @id @default(uuid())
+  orderId           String
+  order             SalesOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  itemId            String
+  sku               String
+  itemName          String
+  uom               String
+  hsnCode           String?
+  batchId           String?
+  godownId          String
+  requestedQty      Decimal            @db.Decimal(12, 3)
+  verifiedQty       Decimal?           @db.Decimal(12, 3)
+  unitPrice         Decimal            @db.Decimal(10, 2)
+  // The price that applied when the line was priced, and billing's reason for a different rate
+  listPrice         Decimal?           @db.Decimal(10, 2)
+  priceSource       PriceSource        @default(NONE)
+  rateReason        RateReason?
+  rateNote          String?
+  gstRate           Decimal            @db.Decimal(5, 2)
+  taxableAmount     Decimal            @db.Decimal(12, 2)
+  cgstAmount        Decimal            @db.Decimal(12, 2)
+  sgstAmount        Decimal            @db.Decimal(12, 2)
+  igstAmount        Decimal            @db.Decimal(12, 2)
+  lineTotal         Decimal            @db.Decimal(12, 2)
+  isDiscrepancy     Boolean            @default(false)
+  discrepancyReason DiscrepancyReason?
+  discrepancyNotes  String?
+  reservedQty       Decimal            @default(0) @db.Decimal(12, 3)
+  loaded            Boolean            @default(false)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model OrderAuditLog {
+  id         String      @id @default(uuid())
+  orderId    String
+  order      SalesOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  fromStatus OrderStatus
+  toStatus   OrderStatus
+  actorId    String
+  actorRole  String
+  note       String?
+  timestamp  DateTime    @default(now())
+
+  @@index([orderId, timestamp])
+  @@index([timestamp(sort: Desc)]) // Recent activity on the desk overview
+  @@map("order_audit_logs")
+}
+
+// Supervisor credit override queue: one request per CREDIT_HOLD episode
+model CreditOverride {
+  id           String         @id @default(uuid())
+  companyId    String         @default("CTL") // The order's company
+  orderId      String
+  order        SalesOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customerId   String
+  orderAmount  Decimal        @db.Decimal(12, 2)
+  reasons      Json
+  requestNote  String?
+  requestedBy  String
+  status       OverrideStatus @default(PENDING)
+  decidedBy    String?
+  decisionNote String?
+  decidedAt    DateTime?
+  createdAt    DateTime       @default(now())
+
+  @@index([companyId, status, createdAt])
+  @@index([companyId, status, decidedAt]) // Dashboard: overrides decided in a period
+  @@index([companyId, customerId, createdAt])
+  @@index([orderId])
+  @@map("credit_overrides")
+}
+
+// Price rules per company; this service owns them because it applies them. A missing row means the defaults.
+model PricingSettings {
+  companyId           String   @id
+  rateCutHoldPct      Decimal  @default(5) @db.Decimal(5, 2)
+  minMarginPct        Decimal  @default(3) @db.Decimal(5, 2)
+  discountLimitAmount Decimal  @default(500) @db.Decimal(12, 2)
+  discountLimitPct    Decimal  @default(2) @db.Decimal(5, 2)
+  discountLedger      String
+  freightLedger       String
+  updatedBy           String?
+  updatedAt           DateTime @updatedAt
+
+  @@map("pricing_settings")
+}
+
+// Atomic order numbering per company: ORD-2026-0001. Invoice numbers belong to compliance-einvoice-service.
+model DocumentSequence {
+  key       String   @id // e.g. ORD:CTL:2026
+  lastValue Int      @default(0)
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@map("document_sequences")
+}
+
+/// Events saved in the same transaction as the change they announce. OutboxRelayService publishes them.
+model OutboxEvent {
+  id            String    @id @default(uuid())
+  seq           BigInt    @unique @default(autoincrement())
+  topic         String
+  key           String
+  value         Json
+  headers       Json?
+  traceId       String?
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  publishedAt   DateTime?
+  lastErrorCode String?
+  createdAt     DateTime  @default(now())
+
+  @@index([publishedAt, nextAttemptAt])
+  @@index([topic, key, seq])
+  @@map("outbox_events")
+}

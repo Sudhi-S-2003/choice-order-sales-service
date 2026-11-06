@@ -1,0 +1,75 @@
+import { Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Pool } from 'pg';
+import { ERROR_CODES } from '../../common/constants/business.constants';
+
+export interface OpenHandover {
+  handoverId: string;
+  companyId: string;
+  kind: string;
+  orderId: string | null;
+  tripId: string | null;
+  fromUserId: string;
+  toUserId: string;
+}
+
+/**
+ * Direct read-only access to choice_auth_db (AGENT.md §3.5): the published contract view v_staff_directory,
+ * as the read-only role. Never the owner's tables, never writes.
+ */
+@Injectable()
+export class StaffReaderService implements OnModuleDestroy {
+  private readonly logger = new Logger(StaffReaderService.name);
+  private readonly pool: Pool;
+
+  constructor(config: ConfigService) {
+    this.pool = new Pool({
+      connectionString: config.get<string>('AUTH_READ_DATABASE_URL'),
+      max: Number(config.get<string>('AUTH_READ_POOL_MAX', '5')),
+      idleTimeoutMillis: 30_000,
+      connectionTimeoutMillis: 3_000,
+      statement_timeout: 2_000,
+      application_name: 'order-sales-service',
+    });
+    this.pool.on('error', (err) => this.logger.error(`Staff read pool error: ${err.message}`));
+  }
+
+  async onModuleDestroy() {
+    await this.pool.end();
+  }
+
+  /** Names by staff id. An id that is not staff, such as "system", is simply absent. A failed read is a 503. */
+  async namesOf(ids: string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    try {
+      const { rows } = await this.pool.query(`SELECT user_id, name FROM v_staff_directory WHERE user_id = ANY($1::text[])`, [ids]);
+      return new Map(rows.map((r) => [r.user_id, r.name]));
+    } catch (err: any) {
+      this.logger.error(`choice_auth_db read failed: ${err.message}`);
+      throw new ServiceUnavailableException({
+        error: ERROR_CODES.DOWNSTREAM_UNAVAILABLE,
+        message: 'Staff data is temporarily unavailable',
+      });
+    }
+  }
+
+  /** A handover request still waiting for a decision; null when it is not open. A failed read is a 503. */
+  async openHandover(handoverId: string): Promise<OpenHandover | null> {
+    try {
+      const { rows } = await this.pool.query(
+        `SELECT handover_id, company_id, kind, order_id, trip_id, from_user_id, to_user_id FROM v_open_handovers WHERE handover_id = $1`,
+        [handoverId],
+      );
+      const r = rows[0];
+      return r
+        ? { handoverId: r.handover_id, companyId: r.company_id, kind: r.kind, orderId: r.order_id, tripId: r.trip_id, fromUserId: r.from_user_id, toUserId: r.to_user_id }
+        : null;
+    } catch (err: any) {
+      this.logger.error(`choice_auth_db read failed: ${err.message}`);
+      throw new ServiceUnavailableException({
+        error: ERROR_CODES.DOWNSTREAM_UNAVAILABLE,
+        message: 'Staff data is temporarily unavailable',
+      });
+    }
+  }
+}
