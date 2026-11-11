@@ -20,6 +20,8 @@ export const PERMISSIONS = {
   ADMIN_RULES_MANAGE: 'admin:rules:manage',
   STAFF_HANDOVER: 'staff:handover',
   HANDOVER_FORCE: 'admin:roles:manage',
+  // The supervisor's Tally console: bringing a sale entered only in Tally into the app (POST /orders/tally-bring-in)
+  TALLY_MANAGE: 'tally:manage',
 } as const;
 
 export type PermissionCode = (typeof PERMISSIONS)[keyof typeof PERMISSIONS];

@@ -176,6 +176,11 @@ export function toOrderView(o: OrderWithItems) {
     cancelledAt: o.cancelledAt?.toISOString() ?? null,
     einvoice: o.einvoice,
     ewayBill: o.ewayBill,
+    // The demo's tallyOrigin: set only on a sale brought in from Tally
+    tallyOrigin:
+      o.tallyMasterId == null
+        ? null
+        : { masterId: o.tallyMasterId, voucherNo: o.tallyVoucherNo, broughtInAt: o.tallyBroughtInAt?.toISOString() ?? null, broughtInBy: o.tallyBroughtInBy },
     ...derivedFields(o),
     items: o.items.map(toItemView),
     createdAt: o.createdAt.toISOString(),

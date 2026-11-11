@@ -11,7 +11,18 @@ import { OrderPricingService, PricingSettingsView } from './order-pricing.servic
 import { OrderWithItems, toOrderView } from './order-view.mapper';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { CreditDecision, OrdersService } from './orders.service';
-import { approvalFor, forViewer, priceCheckView, pricingDefaults, resolveDiscount, NO_DISCOUNT, statusAfterHold } from './price-check';
+import {
+  approvalFor,
+  forViewer,
+  priceCheckView,
+  pricingDefaults,
+  pricingSettingChanges,
+  pricingSettingsDetail,
+  pricingSettingValues,
+  resolveDiscount,
+  NO_DISCOUNT,
+  statusAfterHold,
+} from './price-check';
 
 /**
  * The supervisor's price approval, which works like the credit hold, and the price rules' settings.
@@ -159,12 +170,31 @@ export class OrderPriceHoldService {
       ...(dto.discountLedger !== undefined ? { discountLedger: dto.discountLedger.trim() } : {}),
       ...(dto.freightLedger !== undefined ? { freightLedger: dto.freightLedger.trim() } : {}),
     };
-    await this.prisma.pricingSettings.upsert({
-      where: { companyId },
-      create: { companyId, ...defaults, ...changes, updatedBy: actor.id },
-      update: { ...changes, updatedBy: actor.id },
+    // The audit entry goes in the same transaction as the change: the activity log reads it through v_activity_order
+    const changed = await this.prisma.$transaction(async (tx) => {
+      const current = await tx.pricingSettings.findUnique({ where: { companyId } });
+      const before = pricingSettingValues(current ?? defaults);
+      const saved = await tx.pricingSettings.upsert({
+        where: { companyId },
+        create: { companyId, ...defaults, ...changes, updatedBy: actor.id },
+        update: { ...changes, updatedBy: actor.id },
+      });
+      const diff = pricingSettingChanges(before, pricingSettingValues(saved));
+      if (diff.length) {
+        await tx.settingsAuditLog.create({
+          data: {
+            companyId,
+            action: 'SETTINGS_CHANGED',
+            actorId: actor.id,
+            actorRole: actor.role,
+            detail: pricingSettingsDetail(diff),
+            details: { entity: 'PricingSettings', fields: diff.map((c) => c.field), changes: diff } as unknown as Prisma.InputJsonObject,
+          },
+        });
+      }
+      return diff;
     });
-    this.logger.log(`Pricing settings of ${companyId} changed by ${actor.id}: ${Object.keys(changes).join(', ') || 'nothing'}`);
+    this.logger.log(`Pricing settings of ${companyId} changed by ${actor.id}: ${changed.map((c) => c.field).join(', ') || 'nothing'}`);
     return this.getSettings(companyId);
   }
 

@@ -30,7 +30,15 @@ export class ComplianceClient {
     this.timeoutMs = Number(config.get<string>('COMPLIANCE_TIMEOUT_MS', '8000'));
   }
 
-  generateInvoice(token: string, companyId: string, body: { orderId: string; issuedAt: string }): Promise<GeneratedDocuments> {
+  /**
+   * `fromTally`: a sale brought in from Tally. Compliance records the document under Tally's own number, moves the series past
+   * it and queues no IRN or e-Way Bill; it honours the flag only for a caller holding tally:manage.
+   */
+  generateInvoice(
+    token: string,
+    companyId: string,
+    body: { orderId: string; issuedAt: string; fromTally?: { invoiceNo: string } },
+  ): Promise<GeneratedDocuments> {
     return callDownstream<GeneratedDocuments>({
       service: 'compliance-einvoice-service',
       baseUrl: this.baseUrl,
@@ -38,7 +46,12 @@ export class ComplianceClient {
       method: 'POST',
       token,
       companyId,
-      body: { orderId: body.orderId, docType: 'INV', issuedAt: body.issuedAt },
+      body: {
+        orderId: body.orderId,
+        docType: 'INV',
+        issuedAt: body.issuedAt,
+        ...(body.fromTally ? { fromTally: true, invoiceNo: body.fromTally.invoiceNo } : {}),
+      },
       timeoutMs: this.timeoutMs,
     });
   }

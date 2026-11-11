@@ -155,6 +155,7 @@ export const KAFKA_EVENTS = {
 export const ERROR_CODES = {
   ORDER_NOT_FOUND: 'ORDER_NOT_FOUND',
   ORDER_ALREADY_INVOICED: 'ORDER_ALREADY_INVOICED',
+  ORDER_HAS_LIVE_DOCUMENTS: 'ORDER_HAS_LIVE_DOCUMENTS',
   ORDER_INSUFFICIENT_STOCK: 'ORDER_INSUFFICIENT_STOCK',
   ORDER_CREDIT_BLOCKED: 'ORDER_CREDIT_BLOCKED',
   ORDER_INVALID_STATE: 'ORDER_INVALID_STATE',
@@ -180,4 +181,8 @@ export const ERROR_CODES = {
   CHANNEL_REASON: 'CHANNEL_REASON',
   PRICE_REASON: 'PRICE_REASON',
   PRICE_APPROVAL_NEEDED: 'PRICE_APPROVAL_NEEDED',
+  // A Tally entry the app's rules refuse (docs/architecture/tally-bring-in-contract.md): nothing was created
+  BRING_IN_REFUSED: 'BRING_IN_REFUSED',
+  // A brought-in order still waiting for its invoice is finished only by repeating the bring-in
+  BROUGHT_IN_FROM_TALLY: 'BROUGHT_IN_FROM_TALLY',
 } as const;

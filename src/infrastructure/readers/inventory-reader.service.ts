@@ -32,7 +32,9 @@ export class InventoryReaderService implements OnModuleDestroy {
       max: Number(config.get<string>('INVENTORY_READ_POOL_MAX', '10')),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 3_000,
-      statement_timeout: 2_000,
+      // 2 s: the reader role's own default, set by its owner (contract-views.sql). PgBouncer passes no startup setting,
+      // so the limit lives in PostgreSQL. This is only the client's own wait, a little longer
+      query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
     this.pool.on('error', (err) => this.logger.error(`Inventory read pool error: ${err.message}`));
@@ -74,6 +76,13 @@ export class InventoryReaderService implements OnModuleDestroy {
     return new Set(rows.map((r: any) => r.godown_id));
   }
 
+  /** Godown names in this company's book, by id: the wording of a refusal names the godown. */
+  async godownNames(companyId: string, godownIds: string[]): Promise<Map<string, string>> {
+    if (godownIds.length === 0) return new Map();
+    const rows = await this.query(`SELECT godown_id, name FROM v_godowns WHERE company_id = $1 AND godown_id = ANY($2::text[])`, [companyId, godownIds]);
+    return new Map(rows.map((r: any) => [r.godown_id, r.name ?? r.godown_id]));
+  }
+
   /**
    * Available quantity by "itemId|godownId" for the given items.
    */
@@ -106,13 +115,14 @@ export class InventoryReaderService implements OnModuleDestroy {
   }
 
   /**
-   * The item master's purchase rate: the cost when the book has no purchase of the item yet.
+   * The item master's purchase rate in this company: the cost when the book has no purchase of the item yet. v_item_cost has
+   * one row per item and company, so the company is part of the filter.
    */
-  async itemCosts(itemIds: string[]): Promise<Map<string, Prisma.Decimal>> {
+  async itemCosts(companyId: string, itemIds: string[]): Promise<Map<string, Prisma.Decimal>> {
     if (itemIds.length === 0) return new Map();
     const rows = await this.query(
-      `SELECT item_id, last_purchase_rate FROM v_item_cost WHERE item_id = ANY($1::text[])`,
-      [itemIds],
+      `SELECT item_id, last_purchase_rate FROM v_item_cost WHERE company_id = $1 AND item_id = ANY($2::text[])`,
+      [companyId, itemIds],
     );
     return new Map(rows.map((r) => [r.item_id, new Prisma.Decimal(r.last_purchase_rate ?? 0)]));
   }

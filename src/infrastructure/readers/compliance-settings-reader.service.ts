@@ -1,7 +1,7 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
-import { CREDIT_RULES, SELLER_STATE_CODE } from '../../common/constants/business.constants';
+import { CREDIT_RULES, ERROR_CODES, SELLER_STATE_CODE } from '../../common/constants/business.constants';
 
 export interface CreditRules {
   warnPct: number;
@@ -31,7 +31,9 @@ export class ComplianceSettingsReaderService implements OnModuleDestroy {
       idleTimeoutMillis: 30_000,
       // Short: every failure here costs a waiting user this long before the fallback applies
       connectionTimeoutMillis: 1_000,
-      statement_timeout: 1_000,
+      // PostgreSQL stops the query at 2 s (the reader role's default; PgBouncer passes no startup setting). Settings
+      // must answer sooner, so the client gives up at 1 s and falls back as before
+      query_timeout: 1_000,
       application_name: 'order-sales-service',
     });
     this.pool.on('error', (err) => this.logger.error(`Compliance read pool error: ${err.message}`));
@@ -39,6 +41,40 @@ export class ComplianceSettingsReaderService implements OnModuleDestroy {
 
   async onModuleDestroy() {
     await this.pool.end();
+  }
+
+  /**
+   * Invoice numbers still standing on an order. Unlike the settings below this fails closed: cancelling an order that has a
+   * live IRN or e-Way Bill would leave a government record the books disagree with, so an outage answers 503.
+   */
+  async liveDocuments(companyId: string, orderId: string): Promise<string[]> {
+    try {
+      const { rows } = await this.pool.query('SELECT doc_no FROM v_live_order_documents WHERE company_id = $1 AND order_id = $2', [companyId, orderId]);
+      return rows.map((r) => r.doc_no);
+    } catch (err: any) {
+      this.logger.error(`v_live_order_documents read failed: ${err.message}`);
+      throw new ServiceUnavailableException({
+        error: ERROR_CODES.DOWNSTREAM_UNAVAILABLE,
+        message: 'Could not check this order\'s invoices. Try again shortly.',
+      });
+    }
+  }
+
+  /**
+   * The invoice document compliance already holds under this number in this book, through v_tally_invoice_documents. Fails
+   * closed like liveDocuments: a bring-in from Tally must never reuse a number, so an outage answers 503.
+   */
+  async invoiceDocument(companyId: string, docNo: string): Promise<{ orderId: string | null; docNo: string } | null> {
+    try {
+      const { rows } = await this.pool.query('SELECT order_id, doc_no FROM v_tally_invoice_documents WHERE company_id = $1 AND doc_no = $2 LIMIT 1', [companyId, docNo]);
+      return rows[0] ? { orderId: rows[0].order_id ?? null, docNo: rows[0].doc_no } : null;
+    } catch (err: any) {
+      this.logger.error(`v_tally_invoice_documents read failed: ${err.message}`);
+      throw new ServiceUnavailableException({
+        error: ERROR_CODES.DOWNSTREAM_UNAVAILABLE,
+        message: 'Could not check the invoice number. Try again shortly.',
+      });
+    }
   }
 
   async getSettings(companyId: string): Promise<OrderSettings> {

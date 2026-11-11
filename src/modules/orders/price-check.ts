@@ -75,6 +75,35 @@ export function pricingDefaults(companyId: string): PricingDefaults {
   };
 }
 
+export const PRICING_SETTING_FIELDS = ['rateCutHoldPct', 'minMarginPct', 'discountLimitAmount', 'discountLimitPct', 'discountLedger', 'freightLedger'] as const;
+export type PricingSettingField = (typeof PRICING_SETTING_FIELDS)[number];
+export type PricingSettingValues = Record<PricingSettingField, number | string>;
+export interface PricingSettingChange {
+  field: PricingSettingField;
+  from: number | string;
+  to: number | string;
+}
+
+/** The price rules as plain values, so a change compares 5 with 5.00 as the same. */
+export function pricingSettingValues(s: PricingDefaults): PricingSettingValues {
+  return {
+    rateCutHoldPct: toNumber(s.rateCutHoldPct),
+    minMarginPct: toNumber(s.minMarginPct),
+    discountLimitAmount: toNumber(s.discountLimitAmount),
+    discountLimitPct: toNumber(s.discountLimitPct),
+    discountLedger: s.discountLedger,
+    freightLedger: s.freightLedger,
+  };
+}
+
+/** As the demo's SETTINGS_CHANGED: only what really changed, each with its old and new value. The rules hold no cost. */
+export function pricingSettingChanges(before: PricingSettingValues, after: PricingSettingValues): PricingSettingChange[] {
+  return PRICING_SETTING_FIELDS.filter((field) => before[field] !== after[field]).map((field) => ({ field, from: before[field], to: after[field] }));
+}
+
+/** The demo's audit line: "rateCutHoldPct: 5 → 4, discountLedger: Trade Discount → Discount Allowed". */
+export const pricingSettingsDetail = (changes: PricingSettingChange[]) => changes.map((c) => `${c.field}: ${c.from} → ${c.to}`).join(', ');
+
 export interface CustomerPriceFact {
   unitPrice: Decimal;
   source: string | null;

@@ -4,6 +4,7 @@ import { OrdersService } from './orders.service';
 import { OrderWorkflowService } from './order-workflow.service';
 import { CounterSalesService } from './counter-sales.service';
 import { OrderPriceHoldService } from './order-price-hold.service';
+import { TallyBringInService } from './tally-bring-in.service';
 import { Actor } from './order-lifecycle.service';
 import {
   CreateOrderDto,
@@ -21,6 +22,7 @@ import {
   ListCreditOverridesQueryDto,
   PricePreviewDto,
   UpdatePricingSettingsDto,
+  TallyBringInDto,
 } from './dto/order.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { holdsAnyPermission, PermissionsGuard } from '../../common/guards/permissions.guard';
@@ -43,6 +45,7 @@ export class OrdersController {
     private readonly workflow: OrderWorkflowService,
     private readonly counterSales: CounterSalesService,
     private readonly priceHold: OrderPriceHoldService,
+    private readonly tallyBringInService: TallyBringInService,
   ) {}
 
   // List sales orders with status filters (paginated)
@@ -78,6 +81,20 @@ export class OrdersController {
     @Body() dto: CounterSaleDto,
   ) {
     return this.counterSales.counterSale(actorOf(user), token, companyId, dto);
+  }
+
+  // Stage 3: a sale entered only in Tally becomes a counter sale on account with Tally's number (tally-sync-service forwards the
+  // supervisor's token). dryRun checks every rule and writes nothing; 409 BRING_IN_REFUSED says why, in plain words
+  @Post('tally-bring-in')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.TALLY_MANAGE)
+  async tallyBringIn(
+    @CurrentUser() user: RequestUser,
+    @AccessToken() token: string,
+    @CompanyId() companyId: string,
+    @Body() dto: TallyBringInDto,
+  ) {
+    return this.tallyBringInService.bringIn(actorOf(user), token, companyId, dto);
   }
 
   @Get('overview')

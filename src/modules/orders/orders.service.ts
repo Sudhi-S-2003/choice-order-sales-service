@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, ConflictException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, ConflictException } from '@nestjs/common';
 import { CreditStatus, OrderItem, OrderStatus, Prisma, SalesChannel } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService, CustomerCreditSnapshot } from '../../infrastructure/readers/customer-reader.service';
@@ -11,12 +11,14 @@ import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
 import { OrderPricingService, PricedLine } from './order-pricing.service';
 import { CreateOrderDto, AdjustOrderDto, ListOrderAuditQueryDto, ListOrdersQueryDto } from './dto/order.dto';
 import { buildPaginatedResponse } from '../../common/dto/pagination.dto';
+import { pageOrCursor } from '../../common/dto/keyset-list';
 import { dateRange, orderByStable, searchAcross } from '../../common/dto/list-query';
 import { ERROR_CODES, KAFKA_EVENTS, seriesPrefixFor } from '../../common/constants/business.constants';
 import { formatInr, toNumber, ZERO } from '../../common/utils/money.util';
 import { businessDate, businessDayRange, toDbDate } from '../../common/utils/date.util';
 import { auditAction, isEditable, isReloading, OrderWithItems, reservationFields, toOrderSummary, toOrderView, toRecentActivity } from './order-view.mapper';
 import { approvalCovers, NO_DISCOUNT, PriceApproval, PriceCheck, rateOverrideDetails, resolveDiscount } from './price-check';
+import { DUPLICATE_SCAN_LIMIT, DUPLICATE_WINDOW_MS, duplicateWarnings, OrderWarning } from './duplicate-check';
 
 const RATE_OVERRIDE_NOTE = 'RATE_OVERRIDE: ';
 const OVERVIEW_RECENT_ENTRIES = 8;
@@ -47,6 +49,8 @@ const qtyText = (n: Prisma.Decimal, uom: string) => `${Number(n)} ${uom}`;
 
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly customerReader: CustomerReaderService,
@@ -61,7 +65,44 @@ export class OrdersService {
   // Intake
   // ---------------------------------------------------------------------------
 
+  /** Every save answers with `warnings` (the demo's possible-duplicate warning), which never stop the order. */
   async createOrder(actor: Actor, token: string, companyId: string, dto: CreateOrderDto) {
+    const saved = await this.intake(actor, companyId, dto);
+    // The form's customer and items are the saved order's: a re-save takes the whole form
+    return { ...saved, warnings: await this.duplicateWarnings(companyId, { id: saved.id, customerId: dto.customerId, items: dto.items }) };
+  }
+
+  /**
+   * Another order for the customer in the last 24 hours with the same items. Bounded: the customer's newest orders that hold
+   * at least the first item, on the (companyId, customerId, createdAt) index. Read after the save, and a failed read only
+   * costs the warning.
+   */
+  async duplicateWarnings(companyId: string, order: { id: string; customerId: string; items: { itemId: string }[] }): Promise<OrderWarning[]> {
+    const itemIds = [...new Set(order.items.map((i) => i.itemId))].sort();
+    if (!itemIds.length) return [];
+    try {
+      const now = new Date();
+      const candidates = await this.prisma.salesOrder.findMany({
+        where: {
+          companyId,
+          customerId: order.customerId,
+          createdAt: { gt: new Date(now.getTime() - DUPLICATE_WINDOW_MS) },
+          status: { not: OrderStatus.CANCELLED },
+          id: { not: order.id },
+          items: { some: { itemId: itemIds[0] } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: DUPLICATE_SCAN_LIMIT,
+        select: { id: true, orderNo: true, status: true, createdAt: true, items: { select: { itemId: true } } },
+      });
+      return duplicateWarnings({ id: order.id, itemIds }, candidates, now);
+    } catch (err: any) {
+      this.logger.warn(`Duplicate check for order ${order.id} skipped: ${err?.message}`);
+      return [];
+    }
+  }
+
+  private async intake(actor: Actor, companyId: string, dto: CreateOrderDto) {
     if (dto.orderId) return this.resaveDraft(actor, companyId, dto.orderId, dto);
 
     if (!dto.sourceDocumentId) return this.placeOrder(actor, companyId, dto);
@@ -213,6 +254,14 @@ export class OrdersService {
         error: ERROR_CODES.ORDER_INVALID_STATE,
         message: `${order.orderNo} is ${order.status}; cannot edit.`,
         details: { orderId: order.id, status: order.status },
+      });
+    }
+    // A draft left by a bring-in from Tally is Tally's sale: only repeating the bring-in finishes it
+    if (order.tallyMasterId != null) {
+      throw new ConflictException({
+        error: ERROR_CODES.BROUGHT_IN_FROM_TALLY,
+        message: `${order.orderNo} is being brought in from Tally. Bring it into the app again from the Tally console to finish it.`,
+        details: { orderId: order.id, tallyMasterId: order.tallyMasterId },
       });
     }
     const customer = await this.customerReader.getCreditSnapshot(dto.customerId);
@@ -607,18 +656,16 @@ export class OrdersService {
     const or = searchAcross(query.search, ['orderNo', 'invoiceNo', 'customerName']);
     if (or) where.OR = or;
 
-    const [orders, total] = await Promise.all([
-      this.prisma.salesOrder.findMany({
-        where,
-        include: { _count: { select: { items: true } } },
-        skip: query.skip,
-        take: query.limit,
-        orderBy: orderByStable(query.sortBy, query.sortOrder),
-      }),
-      this.prisma.salesOrder.count({ where }),
-    ]);
+    // page or cursor over the same order; invoicedAt is null until the order is billed (AGENT.md §3.3)
+    const { rows, pagination, nextCursor } = await pageOrCursor(
+      query,
+      { sortBy: query.sortBy, sortOrder: query.sortOrder, nullable: query.sortBy === 'invoicedAt', date: query.sortBy !== 'orderNo' },
+      where,
+      (args) => this.prisma.salesOrder.findMany({ ...args, include: { _count: { select: { items: true } } } }),
+      (w) => this.prisma.salesOrder.count({ where: w }),
+    );
 
-    return buildPaginatedResponse(orders.map(toOrderSummary), total, query.page, query.limit);
+    return { items: rows.map(toOrderSummary), pagination, nextCursor };
   }
 
   async getOrder(companyId: string, id: string) {

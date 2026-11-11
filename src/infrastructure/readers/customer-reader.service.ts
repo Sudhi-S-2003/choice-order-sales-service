@@ -81,7 +81,9 @@ export class CustomerReaderService implements OnModuleDestroy {
       max: Number(config.get<string>('CUSTOMER_READ_POOL_MAX', '10')),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 3_000,
-      statement_timeout: 2_000,
+      // 2 s: the reader role's own default, set by its owner (contract-views.sql). PgBouncer passes no startup setting,
+      // so the limit lives in PostgreSQL. This is only the client's own wait, a little longer
+      query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
     this.pool.on('error', (err) => this.logger.error(`Customer read pool error: ${err.message}`));
@@ -139,6 +141,26 @@ export class CustomerReaderService implements OnModuleDestroy {
       ownerId: row.owner_id,
       sisterCompany: row.sister_company,
     };
+  }
+
+  /**
+   * Credit days of several customers in one read, for a trip release that charges many stops. A customer the view does
+   * not know is a 404, as getCreditSnapshot answers for one.
+   */
+  async creditDaysOf(customerIds: string[]): Promise<Map<string, number>> {
+    const ids = [...new Set(customerIds)];
+    if (!ids.length) return new Map();
+    const rows = await this.read(
+      'Customer',
+      `SELECT customer_id, credit_days FROM v_customer_credit_snapshot WHERE customer_id = ANY($1::text[])`,
+      [ids],
+    );
+    const days = new Map<string, number>(rows.map((r) => [r.customer_id as string, Number(r.credit_days)]));
+    const missing = ids.find((id) => !days.has(id));
+    if (missing) {
+      throw new NotFoundException({ error: ERROR_CODES.CUSTOMER_NOT_FOUND, message: `Customer ${missing} does not exist` });
+    }
+    return days;
   }
 
   /**
@@ -240,6 +262,19 @@ export class CustomerReaderService implements OnModuleDestroy {
       createdAt: this.asUtc(r.created_at).toISOString(),
       components: components.filter((c) => c.receipt_id === r.receipt_id).map((c) => ({ mode: c.mode, amount: toNumber(c.amount) })),
     }));
+  }
+
+  /**
+   * A customer bill in this book that already carries this number (an opening bill, a Tally-era bill-wise entry, a sale on
+   * account), through v_customer_bills. A bring-in from Tally refuses a number already used; a failed read is a 503, never a guess.
+   */
+  async billWithRef(companyId: string, ref: string): Promise<{ billRef: string; orderId: string | null; opening: boolean } | null> {
+    const rows = await this.read(
+      'Customer bill',
+      `SELECT bill_ref, order_id, opening FROM v_customer_bills WHERE company_id = $1 AND bill_ref = $2 LIMIT 1`,
+      [companyId, ref],
+    );
+    return rows[0] ? { billRef: rows[0].bill_ref, orderId: rows[0].order_id ?? null, opening: rows[0].opening === true } : null;
   }
 
   private async read(label: string, sql: string, params: unknown[]): Promise<any[]> {

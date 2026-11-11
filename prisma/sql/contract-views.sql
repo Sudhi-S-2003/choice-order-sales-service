@@ -48,7 +48,9 @@ SELECT
   o."billingAgentId"       AS billing_agent_id,
   o."billingOwnerId"       AS billing_owner_id,
   o."tripStopPriority"     AS trip_stop_priority,
-  o."deliveredAt"          AS delivered_at
+  o."deliveredAt"          AS delivered_at,
+  -- Set when the order was brought in from Tally: compliance-einvoice-service adopts its number without an IRN only then
+  o."tallyMasterId"        AS tally_master_id
 FROM sales_orders o;
 
 -- Order lines for the security gate load checklist and for compliance-einvoice-service (IRP payload)
@@ -118,7 +120,8 @@ WHERE o."sisterCompany" IS NOT NULL
   AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
 -- Sales invoices for GST preparation in compliance-einvoice-service. Released or completed orders only: a number
--- minted during a release that failed is not a supply. invoice_date is the Indian business date of the invoice.
+-- minted during a release that failed is not a supply. invoice_date is the Indian business date of the invoice; filter on
+-- invoiced_at (timestamp(3) holding UTC, appended last) with the business day's UTC range, so [companyId, invoicedAt] serves it.
 CREATE OR REPLACE VIEW v_gst_sales_invoices AS
 SELECT
   o."companyId"            AS company_id,
@@ -139,13 +142,14 @@ SELECT
   o."grandTotal"           AS grand_total,
   o.status::text           AS status,
   o."discountAmount"       AS discount_amount,
-  o."discountReason"::text AS discount_reason
+  o."discountReason"::text AS discount_reason,
+  o."invoicedAt"           AS invoiced_at
 FROM sales_orders o
 WHERE o."invoiceNo" IS NOT NULL
   AND o."invoicedAt" IS NOT NULL
   AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
--- Lines of those invoices (HSN summary). qty is what the godown verified, else what was requested.
+-- Lines of those invoices (HSN summary). qty is what the godown verified, else what was requested. Filter on invoiced_at, as above.
 CREATE OR REPLACE VIEW v_gst_sales_lines AS
 SELECT
   o."companyId"            AS company_id,
@@ -164,7 +168,8 @@ SELECT
   i."cgstAmount"           AS cgst,
   i."sgstAmount"           AS sgst,
   i."igstAmount"           AS igst,
-  i."lineTotal"            AS line_total
+  i."lineTotal"            AS line_total,
+  o."invoicedAt"           AS invoiced_at
 FROM order_items i
 JOIN sales_orders o ON o.id = i."orderId"
 WHERE o."invoiceNo" IS NOT NULL
@@ -200,6 +205,12 @@ BEGIN
   END IF;
 END
 $$;
+
+-- Its own limits, whoever connects and by which path. Consumers reach PostgreSQL through PgBouncer in transaction
+-- mode, which passes no startup setting, so a reader cannot set statement_timeout when it connects. A consumer that
+-- needs longer sets its own limit inside a short transaction (set_config(..., true)); none can stay idle in one for long
+ALTER ROLE choice_order_reader SET statement_timeout = '2s';
+ALTER ROLE choice_order_reader SET idle_in_transaction_session_timeout = '60s';
 
 GRANT CONNECT ON DATABASE choice_order_db TO choice_order_reader;
 GRANT USAGE ON SCHEMA public TO choice_order_reader;
@@ -318,3 +329,173 @@ FROM credit_overrides c
 JOIN sales_orders o ON o.id = c."orderId";
 
 GRANT SELECT ON v_analytics_orders, v_analytics_order_lines, v_analytics_order_trail, v_analytics_credit_overrides TO choice_order_reader;
+
+-- Entries with no order: changes to the price rules (SETTINGS_CHANGED), in the activity views' common shape. Old and new
+-- values of the rules only, never a cost. at is timestamp(3) holding UTC.
+CREATE OR REPLACE VIEW v_activity_order AS
+SELECT
+  'order-settings:' || a.id AS entry_key,
+  a."companyId"    AS company_id,
+  a."timestamp"    AS at,
+  a.action         AS action,
+  a."actorId"      AS actor_id,
+  a."actorRole"    AS actor_role,
+  NULL::text       AS order_id,
+  a.detail         AS detail,
+  NULL::numeric    AS cost_value,
+  jsonb_strip_nulls(jsonb_build_object('entity', 'PricingSettings', 'entityId', a."companyId", 'details', a.details)) AS refs,
+  a.id             AS entry_id
+FROM settings_audit_logs a;
+
+GRANT SELECT ON v_activity_order TO choice_order_reader;
+
+-- Each invoice's lines, with what a credit note needs (consumed by customer-receivables-service). creditable: the customer has the
+-- invoice, so delivered or a counter sale. An order with no invoice, or a cancelled one, has no row. qty is what was invoiced: the
+-- verified quantity if the godown changed it, the same as v_gst_sales_lines. invoiced_at is timestamp(3) holding UTC. No cost.
+CREATE OR REPLACE VIEW v_creditable_invoice_lines AS
+SELECT
+  o."companyId"        AS company_id,
+  o.id                 AS order_id,
+  o."orderNo"          AS order_no,
+  o."invoiceNo"        AS invoice_no,
+  o."invoicedAt"       AS invoiced_at,
+  o."customerId"       AS customer_id,
+  o."customerName"     AS customer_name,
+  o.status::text       AS status,
+  o.status::text IN ('DELIVERED', 'COMPLETED_COUNTER') AS creditable,
+  o."placeOfSupply"    AS place_of_supply,
+  o."isInterState"     AS is_inter_state,
+  o.subtotal           AS subtotal,
+  o."discountAmount"   AS discount_amount,
+  o."grandTotal"       AS grand_total,
+  o."creditAmount"     AS credit_amount,
+  i.id                 AS line_id,
+  i."itemId"           AS item_id,
+  i.sku                AS sku,
+  i."itemName"         AS item_name,
+  i.uom                AS uom,
+  i."hsnCode"          AS hsn_code,
+  i."godownId"         AS godown_id,
+  i."batchId"          AS batch_id,
+  COALESCE(i."verifiedQty", i."requestedQty") AS qty,
+  i."unitPrice"        AS unit_price,
+  i."gstRate"          AS gst_rate,
+  i."taxableAmount"    AS taxable_amount,
+  i."cgstAmount"       AS cgst_amount,
+  i."sgstAmount"       AS sgst_amount,
+  i."igstAmount"       AS igst_amount,
+  i."lineTotal"        AS line_total
+FROM order_items i
+JOIN sales_orders o ON o.id = i."orderId"
+WHERE o."invoiceNo" IS NOT NULL
+  AND o.status::text <> 'CANCELLED';
+
+-- One row per invoice of v_creditable_invoice_lines, for the credit-note invoice picker: it pages and counts invoices without a
+-- DISTINCT over lines. Same rule and columns as the lines view's header part. invoiced_at is timestamp(3) holding UTC. No cost.
+CREATE OR REPLACE VIEW v_creditable_invoices AS
+SELECT
+  o."companyId"        AS company_id,
+  o.id                 AS order_id,
+  o."orderNo"          AS order_no,
+  o."invoiceNo"        AS invoice_no,
+  o."invoicedAt"       AS invoiced_at,
+  o."customerId"       AS customer_id,
+  o."customerName"     AS customer_name,
+  o.status::text       AS status,
+  o.status::text IN ('DELIVERED', 'COMPLETED_COUNTER') AS creditable,
+  o."placeOfSupply"    AS place_of_supply,
+  o."isInterState"     AS is_inter_state,
+  o.subtotal           AS subtotal,
+  o."discountAmount"   AS discount_amount,
+  o."grandTotal"       AS grand_total,
+  o."creditAmount"     AS credit_amount
+FROM sales_orders o
+WHERE o."invoiceNo" IS NOT NULL
+  AND o.status::text <> 'CANCELLED';
+
+GRANT SELECT ON v_creditable_invoice_lines, v_creditable_invoices TO choice_order_reader;
+
+-- =============================================================================
+-- tally-sync-service: sales vouchers (docs/architecture/tally-sync-contracts.md, section 1). Same reader role.
+-- at is timestamp(3) holding UTC; invoice_date is the Indian business date. The sales key comes from compliance-einvoice-service
+-- (v_tally_invoice_documents), never from the order's JSON. No cost.
+-- =============================================================================
+
+-- Sales invoice header: one row per order with an invoice number. ready is the v_gst_sales_invoices rule: a number minted during
+-- a release that failed is not a supply. Scanned by company_id and at (index [companyId, invoicedAt]).
+CREATE OR REPLACE VIEW v_tally_sales AS
+SELECT
+  o."companyId"            AS company_id,
+  o.id                     AS doc_id,
+  o."orderNo"              AS order_no,
+  o."invoiceNo"            AS doc_no,
+  o."invoicedAt"           AS at,
+  (o."invoicedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+  (o."invoiceNo" IS NOT NULL AND o."invoicedAt" IS NOT NULL
+    AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS ready,
+  (o.status::text = 'CANCELLED' OR o."cancelledAt" IS NOT NULL) AS cancelled,
+  o."revokedAt"            AS revoked_at,
+  o.status::text           AS status,
+  o."releasedAt"           AS released_at,
+  o.channel::text          AS channel,
+  o."seriesPrefix"         AS series_prefix,
+  o."priceLevel"::text     AS price_level,
+  o."customerId"           AS customer_id,
+  o."customerName"         AS customer_name,
+  o."customerGstin"        AS customer_gstin,
+  o."sisterCompany"        AS sister_company,
+  o."placeOfSupply"        AS place_of_supply,
+  o."isInterState"         AS is_inter_state,
+  o."deliveryRequired"     AS delivery_required,
+  o."creditAmount"         AS credit_amount,
+  o.subtotal               AS subtotal,
+  o."cgstAmount"           AS cgst_amount,
+  o."sgstAmount"           AS sgst_amount,
+  o."igstAmount"           AS igst_amount,
+  o."extraCharges"         AS extra_charges,
+  o."discountAmount"       AS discount_amount,
+  o."roundOff"             AS round_off,
+  o."grandTotal"           AS grand_total,
+  -- The Tally voucher a brought-in sale came from (POST /orders/tally-bring-in): the scan links it as already SYNCED. Null otherwise
+  o."tallyMasterId"        AS tally_master_id,
+  -- Who brought it in (appended after tally_master_id): shown on the linked job's history. Null otherwise
+  o."tallyBroughtInBy"     AS tally_brought_in_by
+FROM sales_orders o
+WHERE o."invoiceNo" IS NOT NULL;
+
+-- Invoice lines. requested_qty is what the line bills (demo salesVoucher); verified_qty is for the console only.
+-- Read by doc_id after the header scan (index [orderId]).
+CREATE OR REPLACE VIEW v_tally_sales_lines AS
+SELECT
+  o."companyId"     AS company_id,
+  i."orderId"       AS doc_id,
+  i.id              AS line_id,
+  i."itemId"        AS item_id,
+  i.sku             AS sku,
+  i."itemName"      AS item_name,
+  i.uom             AS uom,
+  i."hsnCode"       AS hsn_code,
+  i."godownId"      AS godown_id,
+  i."requestedQty"  AS requested_qty,
+  i."verifiedQty"   AS verified_qty,
+  i."unitPrice"     AS unit_price,
+  i."gstRate"       AS gst_rate,
+  i."taxableAmount" AS taxable_amount,
+  i."cgstAmount"    AS cgst_amount,
+  i."sgstAmount"    AS sgst_amount,
+  i."igstAmount"    AS igst_amount,
+  i."lineTotal"     AS line_total
+FROM order_items i
+JOIN sales_orders o ON o.id = i."orderId";
+
+-- Freight and discount ledger names per company. A company with no pricing_settings row reads the defaults of
+-- src/modules/orders/price-check.ts, as the service does.
+CREATE OR REPLACE VIEW v_tally_sales_ledgers AS
+SELECT
+  c.company_id                                                                              AS company_id,
+  COALESCE(p."discountLedger", CASE WHEN c.company_id = 'FS' THEN 'DISCOUNT ALLOWED' ELSE 'Trade Discount' END)        AS discount_ledger,
+  COALESCE(p."freightLedger", CASE WHEN c.company_id = 'FS' THEN 'PACKING AND FORWARDING' ELSE 'CARRIAGE OUTWARDS' END) AS freight_ledger
+FROM (VALUES ('CTL'), ('FS')) AS c(company_id)
+LEFT JOIN pricing_settings p ON p."companyId" = c.company_id;
+
+GRANT SELECT ON v_tally_sales, v_tally_sales_lines, v_tally_sales_ledgers TO choice_order_reader;

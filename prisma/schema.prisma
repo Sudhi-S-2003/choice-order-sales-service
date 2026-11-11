@@ -1,6 +1,9 @@
 datasource db {
   provider   = "postgresql"
+  // Through PgBouncer (transaction mode) at run time. The CLI (migrate deploy, db execute) needs one whole session,
+  // so it uses the direct address
   url        = env("ORDERS_DATABASE_URL")
+  directUrl  = env("ORDERS_DATABASE_DIRECT_URL")
   extensions = [pg_trgm]
 }
 
@@ -99,7 +102,7 @@ enum PriceLevel {
 }
 
 model SalesOrder {
-  id                     String           @id @default(uuid())
+  id                     String           @id @default(uuid(7))
   companyId              String           @default("CTL") // CTL or FS
   orderNo                String // Unique per company: each book numbers its own orders
   invoiceNo              String?          @unique
@@ -182,6 +185,13 @@ model SalesOrder {
   einvoice               Json?
   ewayBill               Json?
   sourceDocumentId       String? // The document this order was created from; repeats return this order
+  // Brought in from Tally (POST /orders/tally-bring-in): the step's sourceRequestId, unique per company, and the Tally voucher.
+  // Null on every order the ERP raised itself
+  sourceRequestId        String?
+  tallyMasterId          Int?
+  tallyVoucherNo         String?
+  tallyBroughtInAt       DateTime?
+  tallyBroughtInBy       String?
   items                  OrderItem[]
   auditLogs              OrderAuditLog[]
   creditOverrides        CreditOverride[]
@@ -191,18 +201,27 @@ model SalesOrder {
   @@unique([companyId, orderNo])
   // NULLs are distinct, so ordinary orders are unaffected
   @@unique([companyId, sourceDocumentId])
-  @@index([companyId, createdAt(sort: Desc)])
+  @@unique([companyId, sourceRequestId]) // A repeated bring-in step returns this order
+  @@index([companyId, createdAt(sort: Desc), id(sort: Desc)]) // Order list, page or cursor (AGENT.md §3.3)
   @@index([companyId, status, createdAt(sort: Desc)])
   @@index([companyId, status, deliveredAt(sort: Desc)])
   @@index([companyId, deliveryRequired, status, createdAt(sort: Desc)])
   @@index([companyId, customerId, createdAt(sort: Desc)])
+  @@index([companyId, customerId, invoicedAt(sort: Desc)]) // A customer's invoices: the running ledger (v_customer_invoices)
   @@index([companyId, priority, createdAt(sort: Desc)])
   @@index([companyId, channel, createdAt(sort: Desc)])
   @@index([companyId, paymentMode, createdAt(sort: Desc)])
+  // Sales register ranges, and tally-sync's v_tally_sales scan (ORDER BY at, doc_id: this index read backwards)
   @@index([companyId, invoicedAt(sort: Desc)])
+  // The order list sorted by invoicedAt pages by keyset with nulls last (not invoiced yet): ("companyId", "invoicedAt" DESC
+  // NULLS LAST, "id" DESC), created in the init migration's hand-kept part. Prisma 5 cannot declare NULLS
+  // LAST: edit its DROP INDEX out of any migration `prisma migrate dev` generates. The plain index above stays for the scan,
+  // whose ascending order (nulls last) this one cannot give.
   @@index([companyId, channel, invoicedAt(sort: Desc)]) // Sales register by channel
   @@index([companyId, deliveredAt(sort: Desc)]) // Dashboard: deliveries in a period
-  @@index([companyId, completedAt(sort: Desc)])
+  // Counter receipts, page or cursor. completedAt is never null on a receipt (complete() sets it with receiptNo), so the list
+  // sorts it as not nullable and asks completedAt IS NOT NULL: this plain index serves it, skipping the orders never completed
+  @@index([companyId, completedAt(sort: Desc), id(sort: Desc)])
   @@index([companyId, deliveryTripId])
   @@index([sisterCompany, invoicedAt(sort: Desc)])
   @@index([orderNo(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_order_no_trgm")
@@ -213,7 +232,7 @@ model SalesOrder {
 }
 
 model OrderItem {
-  id                String             @id @default(uuid())
+  id                String             @id @default(uuid(7))
   orderId           String
   order             SalesOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   itemId            String
@@ -248,7 +267,7 @@ model OrderItem {
 }
 
 model OrderAuditLog {
-  id         String      @id @default(uuid())
+  id         String      @id @default(uuid(7))
   orderId    String
   order      SalesOrder  @relation(fields: [orderId], references: [id], onDelete: Cascade)
   fromStatus OrderStatus
@@ -259,13 +278,13 @@ model OrderAuditLog {
   timestamp  DateTime    @default(now())
 
   @@index([orderId, timestamp])
-  @@index([timestamp(sort: Desc)]) // Recent activity on the desk overview
+  @@index([timestamp, id]) // The activity feed reads v_analytics_order_trail by (at, entry_id); read backwards, the desk overview's recent activity
   @@map("order_audit_logs")
 }
 
 // Supervisor credit override queue: one request per CREDIT_HOLD episode
 model CreditOverride {
-  id           String         @id @default(uuid())
+  id           String         @id @default(uuid(7))
   companyId    String         @default("CTL") // The order's company
   orderId      String
   order        SalesOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -280,7 +299,7 @@ model CreditOverride {
   decidedAt    DateTime?
   createdAt    DateTime       @default(now())
 
-  @@index([companyId, status, createdAt])
+  @@index([companyId, status, createdAt, id]) // The queue, page or cursor
   @@index([companyId, status, decidedAt]) // Dashboard: overrides decided in a period
   @@index([companyId, customerId, createdAt])
   @@index([orderId])
@@ -302,6 +321,23 @@ model PricingSettings {
   @@map("pricing_settings")
 }
 
+// Changes to the price rules, as the demo's SETTINGS_CHANGED: each changed field with its old and new value, never a cost.
+// Written in the transaction of the change; analytics-reporting-service copies them into the activity log through
+// v_activity_order.
+model SettingsAuditLog {
+  id        String   @id @default(uuid(7))
+  companyId String
+  action    String // SETTINGS_CHANGED
+  actorId   String
+  actorRole String
+  detail    String // "rateCutHoldPct: 5 → 4, discountLedger: Trade Discount → Discount Allowed"
+  details   Json? // { entity, fields: [...], changes: [{ field, from, to }] }
+  timestamp DateTime @default(now())
+
+  @@index([timestamp, id]) // The activity feed reads oldest first from its cursor, by (at, entry_id)
+  @@map("settings_audit_logs")
+}
+
 // Atomic order numbering per company: ORD-2026-0001. Invoice numbers belong to compliance-einvoice-service.
 model DocumentSequence {
   key       String   @id // e.g. ORD:CTL:2026
@@ -313,7 +349,7 @@ model DocumentSequence {
 
 /// Events saved in the same transaction as the change they announce. OutboxRelayService publishes them.
 model OutboxEvent {
-  id            String    @id @default(uuid())
+  id            String    @id @default(uuid(7))
   seq           BigInt    @unique @default(autoincrement())
   topic         String
   key           String
@@ -327,6 +363,8 @@ model OutboxEvent {
   createdAt     DateTime  @default(now())
 
   @@index([publishedAt, nextAttemptAt])
-  @@index([topic, key, seq])
+  // The claim's "oldest unpublished event of this topic and key" check uses a partial index on (topic, key, seq) WHERE
+  // "publishedAt" IS NULL, created in the init migration's hand-kept part: Prisma 5 cannot declare it, so edit
+  // its DROP INDEX out of any migration `prisma migrate dev` generates.
   @@map("outbox_events")
 }

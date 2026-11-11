@@ -2,6 +2,7 @@ import { Injectable, ConflictException, ForbiddenException, NotFoundException, U
 import { CreditStatus, DiscrepancyReason, OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
+import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { StaffReaderService } from '../../infrastructure/readers/staff-reader.service';
 import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
 import { OrdersService } from './orders.service';
@@ -13,8 +14,8 @@ import {
   RevokeOrderDto,
   ListCreditOverridesQueryDto,
 } from './dto/order.dto';
-import { buildPaginatedResponse } from '../../common/dto/pagination.dto';
-import { dateRange, orderByStable } from '../../common/dto/list-query';
+import { pageOrCursor } from '../../common/dto/keyset-list';
+import { dateRange } from '../../common/dto/list-query';
 import {
   CANCELLABLE_STATUSES,
   DISCREPANCY_LABELS,
@@ -132,6 +133,7 @@ export class OrderWorkflowService {
     private readonly orders: OrdersService,
     private readonly customers: CustomerReaderService,
     private readonly staff: StaffReaderService,
+    private readonly settings: ComplianceSettingsReaderService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -197,20 +199,22 @@ export class OrderWorkflowService {
     if (query.orderId) where.orderId = query.orderId;
     const createdAt = dateRange(query.from, query.to);
     if (createdAt) where.createdAt = createdAt;
-    const [rows, total] = await Promise.all([
-      this.prisma.creditOverride.findMany({
-        where,
-        include: {
-          order: {
-            select: { orderNo: true, customerName: true, grandTotal: true, priority: true, status: true, billingAgentId: true },
+    // page or cursor on (createdAt, id) (AGENT.md §3.3)
+    const { rows, pagination, nextCursor } = await pageOrCursor(
+      query,
+      { sortBy: query.sortBy, sortOrder: query.sortOrder, date: true },
+      where,
+      (args) =>
+        this.prisma.creditOverride.findMany({
+          ...args,
+          include: {
+            order: {
+              select: { orderNo: true, customerName: true, grandTotal: true, priority: true, status: true, billingAgentId: true },
+            },
           },
-        },
-        skip: query.skip,
-        take: query.limit,
-        orderBy: orderByStable(query.sortBy, query.sortOrder),
-      }),
-      this.prisma.creditOverride.count({ where }),
-    ]);
+        }),
+      (w) => this.prisma.creditOverride.count({ where: w }),
+    );
 
     const items = rows.map((r) => ({
       id: r.id,
@@ -230,7 +234,7 @@ export class OrderWorkflowService {
       decidedAt: r.decidedAt?.toISOString() ?? null,
       createdAt: r.createdAt.toISOString(),
     }));
-    return buildPaginatedResponse(items, total, query.page, query.limit);
+    return { items, pagination, nextCursor };
   }
 
   async approveCredit(actor: Actor, companyId: string, orderId: string, dto: CreditDecisionDto) {
@@ -360,6 +364,15 @@ export class OrderWorkflowService {
         error: order.invoiceNo ? ERROR_CODES.ORDER_ALREADY_INVOICED : ERROR_CODES.ORDER_INVALID_STATE,
         message: `${order.orderNo} is ${order.status}; cannot cancel.`,
         details: { orderId: order.id, status: order.status, invoiceNo: order.invoiceNo },
+      });
+    }
+    // Asked of compliance, which owns the documents: the order's own invoiceNo can lag behind a number already issued
+    const liveDocuments = await this.settings.liveDocuments(companyId, order.id);
+    if (liveDocuments.length > 0) {
+      throw new ConflictException({
+        error: ERROR_CODES.ORDER_HAS_LIVE_DOCUMENTS,
+        message: `${order.orderNo} has invoice ${liveDocuments.join(', ')}. Cancel the documents first, or raise a credit note.`,
+        details: { orderId: order.id, documents: liveDocuments },
       });
     }
 
@@ -568,8 +581,20 @@ export class OrderWorkflowService {
     const actor = { id: event.releasedBy ?? 'system', role: SYSTEM_ROLE('logistics-dispatch-service') };
     const trip = event.tripNumber ?? event.tripId;
 
-    for (const stop of event.orders ?? []) {
-      const order = await this.findForEvent(stop.orderId);
+    // One read for every stop's order and one for the credit days of the stops charged now, not one per stop
+    const stops = event.orders ?? [];
+    const orders = await this.findManyForEvent(stops.map((s) => s.orderId));
+    const charged = [...orders.values()].filter(
+      (o) =>
+        !o.releasedAt &&
+        o.paymentMode === 'CREDIT' &&
+        o.status !== OrderStatus.ASSIGNED_TO_VEHICLE &&
+        this.lifecycle.canTransition(o.status, OrderStatus.ASSIGNED_TO_VEHICLE),
+    );
+    const creditDaysOf = charged.length ? await this.customers.creditDaysOf(charged.map((o) => o.customerId)) : new Map<string, number>();
+
+    for (const stop of stops) {
+      const order = orders.get(stop.orderId);
       if (!order || order.status === OrderStatus.ASSIGNED_TO_VEHICLE) continue;
       if (!this.lifecycle.canTransition(order.status, OrderStatus.ASSIGNED_TO_VEHICLE)) {
         this.logger.warn(`trip_released ${event.tripId}: order ${order.orderNo} is ${order.status}, skipping`);
@@ -587,8 +612,8 @@ export class OrderWorkflowService {
       const onTruck = `${trip} stop ${priority}${event.vehicleReg ? ` on ${event.vehicleReg}` : ''}`;
       const grandTotal = first && stop.grandTotal !== undefined ? dec(stop.grandTotal) : order.grandTotal;
       const onCredit = first && order.paymentMode === 'CREDIT';
-      // Read before the transaction: it reaches another database
-      const creditDays = onCredit ? (await this.customers.getCreditSnapshot(order.customerId)).creditDays : 0;
+      // Read before the loop: it reaches another database
+      const creditDays = onCredit ? creditDaysOf.get(order.customerId) ?? 0 : 0;
       const dueDate = onCredit ? new Date(toDbDate(businessDate(releasedAt)).getTime() + creditDays * 86_400_000) : null;
 
       await this.prisma.$transaction(async (tx) => {
@@ -668,8 +693,9 @@ export class OrderWorkflowService {
 
   async handleTripAssigned(event: { tripId: string; tripNumber?: string; vehicleReg?: string; assignedBy?: string; stops: Array<{ orderId: string; priority: number }> }) {
     const trip = event.tripNumber ?? event.tripId;
+    const orders = await this.findManyForEvent((event.stops ?? []).map((s) => s.orderId));
     for (const s of event.stops ?? []) {
-      const order = await this.findForEvent(s.orderId);
+      const order = orders.get(s.orderId);
       const returned = order?.status === OrderStatus.RETURNED_TO_DEPOT ? ` (already invoiced as ${order.invoiceNo}; the e-Way Bill Part B is updated at release)` : '';
       // A price hold is not left here, but the trip is recorded so the approval returns the order to its truck
       const moved = await this.applyDispatchMove(
@@ -684,8 +710,9 @@ export class OrderWorkflowService {
   }
 
   async handleTripLoadChecked(event: { tripId: string; tripNumber?: string; loadCheckedBy?: string; orders: Array<{ orderId: string; lineIds: string[] }> }) {
+    const orders = await this.findManyForEvent((event.orders ?? []).map((o) => o.orderId));
     for (const o of event.orders ?? []) {
-      const order = await this.findForEvent(o.orderId);
+      const order = orders.get(o.orderId);
       const where = `${order?.vehicleReg ? `on ${order.vehicleReg} ` : ''}(${event.tripNumber ?? event.tripId} stop ${order?.tripStopPriority})`;
       const moved = await this.applyDispatchMove(o.orderId, { LOADING: OrderStatus.LOAD_CHECKED }, act('LOAD_CHECKED', `${o.lineIds?.length ?? 0} line(s) checked ${where}`), {}, event.loadCheckedBy);
       if (moved && o.lineIds?.length) {
@@ -995,6 +1022,16 @@ export class OrderWorkflowService {
       where: { orderId, status: 'PENDING' },
       data: { status, decidedBy: actor.id, decisionNote: note, decidedAt: new Date() },
     });
+  }
+
+  /** Every order an event names, in one read (`id IN (...)`); unknown ids are logged and left out of the map. */
+  private async findManyForEvent(orderIds: string[]): Promise<Map<string, OrderWithItems>> {
+    const ids = [...new Set(orderIds)];
+    if (!ids.length) return new Map();
+    const rows = await this.prisma.salesOrder.findMany({ where: { id: { in: ids } }, include: { items: true } });
+    const byId = new Map(rows.map((o) => [o.id, o]));
+    for (const id of ids) if (!byId.has(id)) this.logger.warn(`Event references unknown order ${id}`);
+    return byId;
   }
 
   private async findForEvent(orderId: string) {

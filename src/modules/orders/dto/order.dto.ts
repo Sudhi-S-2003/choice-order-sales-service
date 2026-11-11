@@ -3,9 +3,11 @@ import {
   IsNotEmpty,
   IsOptional,
   IsBoolean,
+  IsDefined,
   IsEnum,
   IsIn,
   IsNumber,
+  IsInt,
   IsArray,
   ArrayMinSize,
   ArrayMaxSize,
@@ -18,7 +20,7 @@ import {
 import { Transform, Type } from 'class-transformer';
 import { DiscountReason, OrderPriority, OrderStatus, OverrideStatus, RateReason, SalesChannel, PriceLevel } from '@prisma/client';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
-import { BusinessDate, CsvIn, FilterId, SearchText, SortBy, SortOrder } from '../../../common/dto/list-query';
+import { BusinessDate, CsvIn, Cursor, FilterId, SearchText, SortBy, SortOrder } from '../../../common/dto/list-query';
 import { PAYMENT_MODES, PRICE_LEVELS } from '../../../common/constants/business.constants';
 
 export const MAX_ORDER_LINES = 200;
@@ -101,8 +103,7 @@ export class CreateOrderDto {
   @IsEnum(OrderPriority)
   priority: OrderPriority = OrderPriority.STANDARD;
 
-  @IsOptional()
-  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'wantedBy must be a YYYY-MM-DD date' })
+  @BusinessDate()
   wantedBy?: string;
 
   // Billing's reason, shown to the supervisor if the order lands on credit hold
@@ -276,13 +277,121 @@ export class CounterOrderDto {
 }
 
 export class CounterSaleDto {
+  @IsDefined()
   @ValidateNested()
   @Type(() => CounterOrderDto)
   order: CounterOrderDto;
 
+  @IsDefined()
   @ValidateNested()
   @Type(() => CounterPaymentDto)
   payment: CounterPaymentDto;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// POST /orders/tally-bring-in (docs/architecture/tally-bring-in-contract.md). tally-sync-service resolves Tally's names to ids
+// first; this route applies the app's rules and answers 409 BRING_IN_REFUSED, in the demo's words, for what they refuse.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+export const TALLY_SOURCE_REQUEST_ID = /^[A-Za-z0-9._:-]+$/;
+
+export class TallyOriginDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(2147483647)
+  masterId: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  voucherNo: string | null = null;
+
+  // The voucher's date: today uses the current time, an earlier day 12:00 IST on that day
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'voucherDate must be YYYY-MM-DD' })
+  voucherDate: string;
+}
+
+export class TallyBringInLineDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  itemId: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  godownId: string;
+
+  // Tally's quantity; its sign is ignored, as the demo does. 0 is refused in plain words (BRING_IN_REFUSED), not as a 400
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(-9999999)
+  @Max(9999999)
+  qty: number;
+
+  // Tally's rate. More than 2 decimals is not a rate the app can hold: refused in plain words, not as a 400
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 6 })
+  @Min(0)
+  @Max(9999999999)
+  rate: number;
+
+  // Optional: Tally's value of the line. When sent, quantity × rate must give it
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(-9999999999)
+  @Max(9999999999)
+  value?: number;
+}
+
+export class TallyBringInDto {
+  // true: every rule is checked and nothing is written
+  @IsBoolean()
+  dryRun: boolean;
+
+  // "tally-bring-in:<differenceId>:<step>", unique per company: a repeat returns the first result
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  @Matches(TALLY_SOURCE_REQUEST_ID, { message: 'sourceRequestId contains invalid characters' })
+  sourceRequestId: string;
+
+  @IsDefined()
+  @ValidateNested()
+  @Type(() => TallyOriginDto)
+  tallyOrigin: TallyOriginDto;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  customerId: string;
+
+  // From the voucher type
+  @IsEnum(SalesChannel)
+  channel: SalesChannel;
+
+  // Tally's invoice number, kept as the document's number
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(32)
+  invoiceNo: string;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_ORDER_LINES)
+  @ValidateNested({ each: true })
+  @Type(() => TallyBringInLineDto)
+  lines: TallyBringInLineDto[];
+
+  // The party's amount in Tally: the ERP's arithmetic must give the same total
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0)
+  @Max(9999999999)
+  tallyTotal: number;
 }
 
 export class CreditDecisionDto {
@@ -476,7 +585,7 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
   @IsIn(SETTLED_PAYMENT_MODES)
   paymentMode?: string;
 
-  // Reads the raw value: implicit conversion would turn "false" into true
+  // A query string always arrives as text
   @IsOptional()
   @Transform(({ obj, key }) => (obj[key] === 'true' ? true : obj[key] === 'false' ? false : obj[key]))
   @IsBoolean()
@@ -506,6 +615,10 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
 
   @SortOrder()
   sortOrder: 'asc' | 'desc' = 'desc';
+
+  // Keyset: the previous page's nextCursor, instead of page (AGENT.md §3.3)
+  @Cursor()
+  cursor?: string;
 }
 
 export class ListOrderReceiptsQueryDto extends PaginationQueryDto {
@@ -536,6 +649,10 @@ export class ListOrderReceiptsQueryDto extends PaginationQueryDto {
 
   @SortOrder()
   sortOrder: 'asc' | 'desc' = 'desc';
+
+  // Keyset: the previous page's nextCursor, instead of page (AGENT.md §3.3)
+  @Cursor()
+  cursor?: string;
 }
 
 export class ListCreditOverridesQueryDto extends PaginationQueryDto {
@@ -562,6 +679,10 @@ export class ListCreditOverridesQueryDto extends PaginationQueryDto {
 
   @SortOrder()
   sortOrder: 'asc' | 'desc' = 'asc';
+
+  // Keyset: the previous page's nextCursor, instead of page (AGENT.md §3.3)
+  @Cursor()
+  cursor?: string;
 }
 
 export class ListOrderAuditQueryDto extends PaginationQueryDto {

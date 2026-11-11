@@ -202,7 +202,7 @@ export class OrderPricingService {
     const [levelPrices, customerPrices, masterCosts, lastCosts] = await Promise.all([
       this.inventory.itemPrices(companyId, itemIds),
       this.customers.customerPrices(companyId, customerId, itemIds),
-      this.inventory.itemCosts(itemIds),
+      this.inventory.itemCosts(companyId, itemIds),
       this.procurement.lastCosts(companyId, itemIds),
     ]);
 
