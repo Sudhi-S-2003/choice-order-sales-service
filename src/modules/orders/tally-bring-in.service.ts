@@ -158,13 +158,15 @@ export class TallyBringInService {
 
   /** Every rule, with no write: the dry run is this alone. Reads only, so it belongs before any transaction. */
   async check(companyId: string, dto: TallyBringInDto): Promise<Plan> {
-    const today = businessDate();
-    if (dto.tallyOrigin.voucherDate > today) {
-      throw bringInRefused(`Tally dates this sale ${dto.tallyOrigin.voucherDate}, after today. Correct the date in Tally first.`, BRING_IN_REASONS.FUTURE_DATE);
-    }
+    // A date that is not real (2026-12-99) is the caller's mistake, 400, before it is compared with today: compared first,
+    // it answered 409 FUTURE_DATE (found 11 Nov 2026)
     const at = voucherInstant(dto.tallyOrigin.voucherDate);
     if (Number.isNaN(at.getTime()) || businessDate(at) !== dto.tallyOrigin.voucherDate) {
       throw new BadRequestException({ error: 'INVALID_DATE', message: `voucherDate ${dto.tallyOrigin.voucherDate} is not a real date` });
+    }
+    const today = businessDate();
+    if (dto.tallyOrigin.voucherDate > today) {
+      throw bringInRefused(`Tally dates this sale ${dto.tallyOrigin.voucherDate}, after today. Correct the date in Tally first.`, BRING_IN_REASONS.FUTURE_DATE);
     }
 
     await this.assertNumberFree(companyId, dto.invoiceNo);
