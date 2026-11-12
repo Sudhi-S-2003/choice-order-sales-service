@@ -15,6 +15,10 @@ import { DUPLICATE_SCAN_LIMIT, duplicateWarnings, itemSetKey, POSSIBLE_DUPLICATE
 import { pricingDefaults, pricingSettingChanges, pricingSettingsDetail, pricingSettingValues } from '../src/modules/orders/price-check';
 import { OrdersService } from '../src/modules/orders/orders.service';
 import { OrderPriceHoldService } from '../src/modules/orders/order-price-hold.service';
+import { OrdersController } from '../src/modules/orders/orders.controller';
+import { PERMISSIONS } from '../src/common/constants/permissions.constant';
+import { PERMISSIONS_KEY } from '../src/common/decorators/permissions.decorator';
+import { holdsAnyPermission } from '../src/common/guards/permissions.guard';
 
 Logger.overrideLogger(false);
 
@@ -474,6 +478,20 @@ async function main() {
     }
     assert.deepStrictEqual(bodies[0], { orderId: 'o1', docType: 'INV', issuedAt: '2026-11-09T06:30:00.000Z', fromTally: true, invoiceNo: 'CW-07000/26-27' });
     assert.deepStrictEqual(bodies[1], { orderId: 'o2', docType: 'INV', issuedAt: '2026-11-09T06:30:00.000Z' });
+  });
+
+  await check('Forcing the billing duty to move needs staff:handover_force or the wildcard; admin:roles:manage no longer stands in', () => {
+    assert.strictEqual(PERMISSIONS.HANDOVER_FORCE, 'staff:handover_force');
+    assert.deepStrictEqual(Reflect.getMetadata(PERMISSIONS_KEY, OrdersController.prototype.moveBillingOwner), [PERMISSIONS.STAFF_HANDOVER, PERMISSIONS.HANDOVER_FORCE]);
+    // The controller hands the workflow canForce = holdsAnyPermission(permissions, [HANDOVER_FORCE])
+    const canForce = (permissions: string[]) => holdsAnyPermission(permissions, [PERMISSIONS.HANDOVER_FORCE]);
+    assert.strictEqual(canForce(['*']), true);
+    assert.strictEqual(canForce(['*.*']), true);
+    assert.strictEqual(canForce([PERMISSIONS.STAFF_HANDOVER, 'staff:handover_force']), true);
+    assert.strictEqual(canForce([PERMISSIONS.STAFF_HANDOVER, 'admin:roles:manage']), false);
+    assert.strictEqual(canForce([PERMISSIONS.STAFF_HANDOVER]), false);
+    const source = readFileSync(join(process.cwd(), 'src', 'modules', 'orders', 'orders.controller.ts'), 'utf8');
+    assert.match(source, /moveBillingOwner\(actorOf\(user\), companyId, id, dto, holdsAnyPermission\(user\.permissions, \[PERMISSIONS\.HANDOVER_FORCE\]\)\)/);
   });
 
   for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `\n      ${detail}` : ''}`);

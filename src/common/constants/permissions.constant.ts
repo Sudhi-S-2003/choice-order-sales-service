@@ -16,10 +16,9 @@ export const PERMISSIONS = {
   PRICING_VIEW: 'pricing:view',
   PRICING_APPROVE: 'pricing:approve',
   PRICING_COST_VIEW: 'pricing:cost_view',
-  ADMIN_SETTINGS_MANAGE: 'admin:settings:manage',
   ADMIN_RULES_MANAGE: 'admin:rules:manage',
   STAFF_HANDOVER: 'staff:handover',
-  HANDOVER_FORCE: 'admin:roles:manage',
+  HANDOVER_FORCE: 'staff:handover_force', // The supervisor forcing a handover: the receiver need not be the caller
   // The supervisor's Tally console: bringing a sale entered only in Tally into the app (POST /orders/tally-bring-in)
   TALLY_MANAGE: 'tally:manage',
 } as const;
