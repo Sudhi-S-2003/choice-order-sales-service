@@ -27,6 +27,7 @@ import { dec, formatInr, toNumber, ZERO } from '../../common/utils/money.util';
 import { businessDate, toDbDate } from '../../common/utils/date.util';
 import { eventItems, isEditable, isReloading, OrderWithItems, toOrderView } from './order-view.mapper';
 import { statusAfterHold } from './price-check';
+import { countOf } from '../../common/utils/plural.util';
 
 export interface InventoryVerifiedEvent {
   orderId: string;
@@ -53,6 +54,8 @@ export interface TripReleasedEvent {
   vehicleReg?: string;
   releasedBy?: string;
   releasedAt?: string;
+  // The trip's driver; older producers leave it out
+  driverId?: string | null;
   orders: Array<{
     orderId: string;
     invoiceNo: string;
@@ -113,8 +116,25 @@ const AWAITING_GODOWN: OrderStatus[] = [OrderStatus.PENDING_INVENTORY, OrderStat
 
 const shortName = (name: string | undefined, fallback: string) => name?.split(' (')[0] ?? fallback;
 
-// Off its truck: the snapshots of the trip go with it
-const OFF_TRUCK = { deliveryTripId: null, tripNumber: null, vehicleReg: null, tripStopPriority: null };
+// Off its truck: the snapshots of the trip go with it, the trip's driver too
+const OFF_TRUCK = { deliveryTripId: null, tripNumber: null, vehicleReg: null, tripStopPriority: null, tripDriverId: null };
+
+/** The trip's driver as a dispatch event gives it: a driver's id, null for none, undefined when the event has no field. */
+type EventDriver = string | null | undefined;
+
+/** logistics' top-level driverId, read leniently: anything but a non-empty string or null counts as not sent. */
+const eventDriver = (event: { driverId?: unknown }): EventDriver =>
+  typeof event.driverId === 'string' && event.driverId ? event.driverId : event.driverId === null ? null : undefined;
+
+/**
+ * The tripDriverId an order gets from a dispatch event that puts it on `tripId` (or keeps it there). The event's driverId
+ * when it carries the field, null included. An older producer sends none: the order keeps the driver it already had on
+ * that same trip, and has none on a trip it is just joining.
+ */
+export function tripDriverFor(tripId: string, driver: EventDriver, order: { deliveryTripId: string | null; tripDriverId: string | null }): string | null {
+  if (driver !== undefined) return driver;
+  return order.deliveryTripId === tripId ? order.tripDriverId : null;
+}
 
 /**
  * Supervisor credit overrides, rechecks, cancellations, trip revocations and the
@@ -580,6 +600,7 @@ export class OrderWorkflowService {
     const releasedAt = event.releasedAt ? new Date(event.releasedAt) : new Date();
     const actor = { id: event.releasedBy ?? 'system', role: SYSTEM_ROLE('logistics-dispatch-service') };
     const trip = event.tripNumber ?? event.tripId;
+    const driver = eventDriver(event);
 
     // One read for every stop's order and one for the credit days of the stops charged now, not one per stop
     const stops = event.orders ?? [];
@@ -632,6 +653,7 @@ export class OrderWorkflowService {
             tripNumber: event.tripNumber ?? order.tripNumber,
             vehicleReg: event.vehicleReg ?? order.vehicleReg,
             tripStopPriority: priority,
+            tripDriverId: tripDriverFor(event.tripId, driver, order),
             // Null while the IRP has not answered: never a write, so a later IRN is not overwritten
             ...(stop.einvoice ? { einvoice: stop.einvoice } : {}),
             ...(stop.ewayBill ? { ewayBill: stop.ewayBill } : {}),
@@ -691,8 +713,9 @@ export class OrderWorkflowService {
   // Dispatch events from logistics-dispatch-service (the trip is theirs, the order status is ours)
   // ---------------------------------------------------------------------------
 
-  async handleTripAssigned(event: { tripId: string; tripNumber?: string; vehicleReg?: string; assignedBy?: string; stops: Array<{ orderId: string; priority: number }> }) {
+  async handleTripAssigned(event: { tripId: string; tripNumber?: string; vehicleReg?: string; assignedBy?: string; driverId?: string | null; stops: Array<{ orderId: string; priority: number }> }) {
     const trip = event.tripNumber ?? event.tripId;
+    const driver = eventDriver(event);
     const orders = await this.findManyForEvent((event.stops ?? []).map((s) => s.orderId));
     for (const s of event.stops ?? []) {
       const order = orders.get(s.orderId);
@@ -702,7 +725,13 @@ export class OrderWorkflowService {
         s.orderId,
         { VERIFIED: OrderStatus.LOADING, RETURNED_TO_DEPOT: OrderStatus.LOADING, PRICE_HOLD: OrderStatus.PRICE_HOLD },
         act('ASSIGNED_FOR_LOADING', `${trip} stop ${s.priority}${event.vehicleReg ? ` on ${event.vehicleReg}` : ''}; waiting for the security load check${returned}`),
-        { deliveryTripId: event.tripId, tripNumber: event.tripNumber ?? null, vehicleReg: event.vehicleReg ?? null, tripStopPriority: s.priority },
+        (current) => ({
+          deliveryTripId: event.tripId,
+          tripNumber: event.tripNumber ?? null,
+          vehicleReg: event.vehicleReg ?? null,
+          tripStopPriority: s.priority,
+          tripDriverId: tripDriverFor(event.tripId, driver, current),
+        }),
         event.assignedBy,
       );
       if (moved) await this.prisma.orderItem.updateMany({ where: { orderId: s.orderId }, data: { loaded: false } });
@@ -714,7 +743,7 @@ export class OrderWorkflowService {
     for (const o of event.orders ?? []) {
       const order = orders.get(o.orderId);
       const where = `${order?.vehicleReg ? `on ${order.vehicleReg} ` : ''}(${event.tripNumber ?? event.tripId} stop ${order?.tripStopPriority})`;
-      const moved = await this.applyDispatchMove(o.orderId, { LOADING: OrderStatus.LOAD_CHECKED }, act('LOAD_CHECKED', `${o.lineIds?.length ?? 0} line(s) checked ${where}`), {}, event.loadCheckedBy);
+      const moved = await this.applyDispatchMove(o.orderId, { LOADING: OrderStatus.LOAD_CHECKED }, act('LOAD_CHECKED', `${countOf(o.lineIds?.length ?? 0, 'line')} checked ${where}`), {}, event.loadCheckedBy);
       if (moved && o.lineIds?.length) {
         await this.prisma.orderItem.updateMany({ where: { orderId: o.orderId, id: { in: o.lineIds } }, data: { loaded: true } });
       }
@@ -787,17 +816,37 @@ export class OrderWorkflowService {
     );
   }
 
-  async handleTripStarted(event: { tripId: string; tripNumber?: string; driverId?: string; startOdometer?: number; orderIds: string[] }) {
+  async handleTripStarted(event: { tripId: string; tripNumber?: string; driverId?: string | null; startOdometer?: number; orderIds: string[] }) {
     const odometer = event.startOdometer !== undefined ? ` at ${event.startOdometer} km` : '';
+    const driver = eventDriver(event);
     for (const orderId of event.orderIds ?? []) {
       await this.applyDispatchMove(
         orderId,
         { ASSIGNED_TO_VEHICLE: OrderStatus.OUT_FOR_DELIVERY, RETURNED_TO_DEPOT: OrderStatus.OUT_FOR_DELIVERY },
         act('OUT_FOR_DELIVERY', `${event.tripNumber ?? event.tripId} departed${odometer}`),
-        { deliveryTripId: event.tripId, ...(event.tripNumber ? { tripNumber: event.tripNumber } : {}) },
-        event.driverId,
+        (current) => ({
+          deliveryTripId: event.tripId,
+          ...(event.tripNumber ? { tripNumber: event.tripNumber } : {}),
+          tripDriverId: tripDriverFor(event.tripId, driver, current),
+        }),
+        driver ?? undefined,
       );
     }
+  }
+
+  /**
+   * The trip's driver changed after assignment (logistics' only path for it): the orders still riding on that trip take the
+   * new driver. A delivered order keeps the driver who had it, and an order no longer on the trip is left alone. Only a
+   * snapshot changes, as with the trip number: no status move, no audit entry. Repeating the event changes nothing.
+   */
+  async handleTripDriverChanged(event: { tripId: string; driverId?: string | null; orderIds?: string[] }) {
+    const driver = eventDriver(event);
+    const orderIds = [...new Set(event.orderIds ?? [])];
+    if (!event.tripId || driver === undefined || orderIds.length === 0) return;
+    await this.prisma.salesOrder.updateMany({
+      where: { id: { in: orderIds }, deliveryTripId: event.tripId, status: { not: OrderStatus.DELIVERED } },
+      data: { tripDriverId: driver },
+    });
   }
 
   /** The supervisor takes an undelivered stop off a trip: it comes back to the depot and keeps its documents. */
@@ -836,7 +885,7 @@ export class OrderWorkflowService {
   }
 
   /** The stop goes to another open trip: one still loading checks it at the gate, a released one takes it as it stands. */
-  async handleStopMoved(event: { orderId: string; fromTripId?: string; toTripId: string; toTripNumber?: string; toTripStatus: string; priority: number; reason?: string; by?: string }) {
+  async handleStopMoved(event: { orderId: string; fromTripId?: string; toTripId: string; toTripNumber?: string; toTripStatus: string; priority: number; reason?: string; by?: string; driverId?: string | null }) {
     const order = await this.findForEvent(event.orderId);
     if (!order) return;
     const toLoading = event.toTripStatus === 'LOADING';
@@ -854,13 +903,20 @@ export class OrderWorkflowService {
         'STOP_MOVED',
         `Moved from ${from} to ${event.toTripNumber ?? event.toTripId} stop ${event.priority} by ${shortName(name, event.by ?? 'the supervisor')}: ${event.reason ?? ''}${toLoading ? '; waiting for the security load check' : ''}`,
       ),
-      { deliveryTripId: event.toTripId, tripNumber: event.toTripNumber ?? null, vehicleReg: null, tripStopPriority: event.priority },
+      // The driver of the trip it moved to
+      (current) => ({
+        deliveryTripId: event.toTripId,
+        tripNumber: event.toTripNumber ?? null,
+        vehicleReg: null,
+        tripStopPriority: event.priority,
+        tripDriverId: tripDriverFor(event.toTripId, eventDriver(event), current),
+      }),
       event.by,
     );
     if (moved && toLoading) await this.prisma.orderItem.updateMany({ where: { orderId: event.orderId }, data: { loaded: false } });
   }
 
-  async handleStopAdded(event: { orderId: string; tripId: string; tripNumber?: string; tripStatus: string; priority: number; reason?: string; by?: string }) {
+  async handleStopAdded(event: { orderId: string; tripId: string; tripNumber?: string; tripStatus: string; priority: number; reason?: string; by?: string; driverId?: string | null }) {
     const trip = event.tripNumber ?? event.tripId;
     const map: Partial<Record<OrderStatus, OrderStatus>> =
       event.tripStatus === 'LOADING'
@@ -874,11 +930,12 @@ export class OrderWorkflowService {
         : event.tripStatus === 'OUT_FOR_DELIVERY'
           ? act('OUT_FOR_DELIVERY', `${trip} is on the road; stop ${event.priority} added by the supervisor${event.reason ? `: ${event.reason}` : ''}`)
           : act('STOP_ADDED', `Added to ${trip} stop ${event.priority}${event.reason ? `: ${event.reason}` : ''}`);
-    await this.applyDispatchMove(event.orderId, map, note, {
+    await this.applyDispatchMove(event.orderId, map, note, (current) => ({
       deliveryTripId: event.tripId,
       ...(event.tripNumber ? { tripNumber: event.tripNumber } : {}),
       tripStopPriority: event.priority,
-    }, event.by);
+      tripDriverId: tripDriverFor(event.tripId, eventDriver(event), current),
+    }), event.by);
   }
 
   // ---------------------------------------------------------------------------
@@ -970,13 +1027,14 @@ export class OrderWorkflowService {
 
   /**
    * Applies a status move only when the order is in one of the expected source statuses
-   * (stale / duplicate events are ignored). Returns whether anything changed.
+   * (stale / duplicate events are ignored). Returns whether anything changed. `data` may be worked out from the order as
+   * read here, as the trip's driver is.
    */
   private async applyDispatchMove(
     orderId: string,
     moves: Partial<Record<OrderStatus, OrderStatus>>,
     note: string,
-    data: Prisma.SalesOrderUpdateManyMutationInput,
+    data: Prisma.SalesOrderUpdateManyMutationInput | ((order: OrderWithItems) => Prisma.SalesOrderUpdateManyMutationInput),
     actorId?: string,
   ): Promise<boolean> {
     const order = await this.findForEvent(orderId);
@@ -984,7 +1042,8 @@ export class OrderWorkflowService {
     if (!order || !to) return false;
 
     const actor = { id: actorId ?? 'system', role: SYSTEM_ROLE('logistics-dispatch-service') };
-    await this.prisma.$transaction((tx) => this.lifecycle.transition(tx, order, to, actor, note, data));
+    const changes = typeof data === 'function' ? data(order) : data;
+    await this.prisma.$transaction((tx) => this.lifecycle.transition(tx, order, to, actor, note, changes));
     return true;
   }
 

@@ -556,7 +556,8 @@ export class RevokeOrderDto {
   reason?: string;
 }
 
-export const ORDER_SORT_COLUMNS = ['createdAt', 'invoicedAt', 'orderNo'] as const;
+// deliveredAt lists delivered orders only: an order with no delivery has no place in that order (OrdersService.listOrders)
+export const ORDER_SORT_COLUMNS = ['createdAt', 'invoicedAt', 'orderNo', 'deliveredAt'] as const;
 export const ORDER_RECEIPT_SORT_COLUMNS = ['completedAt'] as const;
 export const CREDIT_OVERRIDE_SORT_COLUMNS = ['createdAt'] as const;
 export const ORDER_AUDIT_SORT_COLUMNS = ['timestamp'] as const;
@@ -608,6 +609,28 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
 
   @BusinessDate()
   invoiceTo?: string;
+
+  // The godown person who verified or flagged the pick, at any time, or who is the order's last checker (order-list-filters.ts)
+  @FilterId()
+  checkedBy?: string;
+
+  // The driver who delivered the order, or, until it is delivered, the driver of the trip it is on (order-list-filters.ts)
+  @FilterId()
+  driverId?: string;
+
+  // Business dates on deliveredAt
+  @BusinessDate()
+  deliveredFrom?: string;
+
+  @BusinessDate()
+  deliveredTo?: string;
+
+  // true: delivered on a later business day than wantedBy. false: delivered on or before it, or with no wantedBy.
+  // Needs deliveredFrom and deliveredTo, at most LATE_MAX_DAYS days. A query string always arrives as text
+  @IsOptional()
+  @Transform(({ obj, key }) => (obj[key] === 'true' ? true : obj[key] === 'false' ? false : obj[key]))
+  @IsBoolean()
+  late?: boolean;
 
   // Default: createdAt descending
   @SortBy(ORDER_SORT_COLUMNS)

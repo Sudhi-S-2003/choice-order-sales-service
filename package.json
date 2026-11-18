@@ -16,6 +16,8 @@
     "db:views": "prisma db execute --file prisma/sql/contract-views.sql --schema prisma/schema.prisma",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
     "test:uuidv7": "ts-node test/uuidv7-check.ts",
+    "test:reader-password": "ts-node test/reader-password-exercise.ts",
+    "test:exercise": "npm run test:uuidv7 && npm run test:reader-password && ts-node test/exercise.ts",
     "test": "jest"
   },
   "dependencies": {

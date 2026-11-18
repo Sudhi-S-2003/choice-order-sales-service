@@ -136,6 +136,7 @@ const orders: SeedOrder[] = [
       invoiceNo: 'CW-05601/26-27',
       invoicedAt: daysAgo(2),
       deliveryTripId: 'trip-0041',
+      tripDriverId: 'usr-suresh',
       deliveredByDriverId: 'usr-suresh',
       deliveredAt: daysAgo(2),
       podReceiverName: 'Front office store',
@@ -186,6 +187,7 @@ const orders: SeedOrder[] = [
       invoiceNo: 'CW-05696/26-27',
       invoicedAt: daysAgo(4),
       deliveryTripId: 'trip-0042',
+      tripDriverId: 'usr-suresh',
       deliveredByDriverId: 'usr-suresh',
       deliveredAt: daysAgo(4),
       podReceiverName: 'Food Solutions stores',
@@ -209,7 +211,7 @@ const orders: SeedOrder[] = [
 ];
 
 async function main() {
-  console.log('🌱 Starting database seed for order-sales-service...');
+  console.log('Starting database seed for order-sales-service...');
 
 
   for (const o of orders) {
@@ -305,7 +307,7 @@ async function main() {
       });
     }
   }
-  console.log(`✅ Seeded ${orders.length} demo sales orders`);
+  console.log(`Seeded ${orders.length} demo sales orders`);
 
   // The price rules each company starts with (a missing row means the same defaults)
   for (const companyId of COMPANIES) {
@@ -334,7 +336,7 @@ async function main() {
     await prisma.documentSequence.upsert({ where: { key: s.key }, update: {}, create: s });
   }
 
-  console.log('🎉 order-sales-service seed completed successfully!');
+  console.log('order-sales-service seed completed successfully!');
 }
 
 // Demo data. A real deployment never loads it: the test server opts in by name
@@ -345,7 +347,7 @@ if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_SEED !== 'tr
 
 main()
   .catch((e) => {
-    console.error('❌ Seed failed:', e);
+    console.error('Seed failed:', e);
     process.exit(1);
   })
   .finally(async () => {

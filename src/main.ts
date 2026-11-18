@@ -69,7 +69,7 @@ async function bootstrap() {
     const config = new DocumentBuilder()
       .setTitle('Choice ERP: Order & Sales Service')
       .setDescription('Sales order intake, GST pricing, credit hold & overrides, discrepancy resolution, counter sales and order lifecycle APIs')
-      .setVersion('0.0.1')
+      .setVersion(SERVICE_METADATA.version)
       .addBearerAuth()
       .addCookieAuth('access_token')
       .build();
@@ -78,7 +78,7 @@ async function bootstrap() {
   }
 
   await app.listen(port, '0.0.0.0');
-  logger.log(`🚀 order-sales-service running on port ${port} [Fastify Engine]`);
+  logger.log(`order-sales-service running on port ${port} [Fastify Engine]`);
 }
 
 bootstrap().catch((err: Error) => {

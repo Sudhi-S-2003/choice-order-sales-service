@@ -21,7 +21,10 @@ export const BUSINESS_TZ_OFFSET_MINUTES = Number(
 
 export const PRICE_LEVELS = Object.values(PriceLevel);
 export const PAYMENT_MODES = ['CASH', 'UPI', 'CREDIT'];
-export const GST_RATES = [0, 5, 12, 18, 28];
+// The GST rates an item or a document line may carry (the owner, 18 Nov 2026): GST 2.0 (22 Sep 2025) added 40%, and 12% and
+// 28% stay for the goods the business still bills at them. The same list in inventory, order-sales, procurement and
+// document-scan, and in the web client (domain/schemas.ts): change them together.
+export const GST_RATES = [0, 5, 12, 18, 28, 40];
 
 export const DOCUMENT_SERIES = {
   ORDER: 'ORD',
@@ -148,6 +151,8 @@ export const KAFKA_EVENTS = {
   STOP_REMOVED: 'choice.logistics.stop_removed',
   STOP_UNASSIGNED: 'choice.logistics.stop_unassigned',
   STOP_MOVED: 'choice.logistics.stop_moved',
+  // A trip's driver changed after assignment: { tripId, driverId, orderIds }
+  TRIP_DRIVER_CHANGED: 'choice.logistics.trip_driver_changed',
   DOCUMENT_MINTED: 'choice.compliance.document_minted',
   EINVOICE_CANCELLED: 'choice.compliance.einvoice_cancelled',
 } as const;
@@ -185,4 +190,8 @@ export const ERROR_CODES = {
   BRING_IN_REFUSED: 'BRING_IN_REFUSED',
   // A brought-in order still waiting for its invoice is finished only by repeating the bring-in
   BROUGHT_IN_FROM_TALLY: 'BROUGHT_IN_FROM_TALLY',
+  // A list's dates the wrong way round, or more days than the filter can take
+  INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
+  // GET /orders?late= without deliveredFrom and deliveredTo
+  DELIVERED_DATES_REQUIRED: 'DELIVERED_DATES_REQUIRED',
 } as const;

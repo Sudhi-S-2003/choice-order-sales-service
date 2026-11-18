@@ -1,7 +1,7 @@
 import { OrderAuditLog, OrderItem, OrderStatus, Prisma, SalesOrder } from '@prisma/client';
 import { EDITABLE_STATUSES } from '../../common/constants/business.constants';
 import { toNumber } from '../../common/utils/money.util';
-import { formatDbDate } from '../../common/utils/date.util';
+import { businessDate, formatDbDate } from '../../common/utils/date.util';
 import { placeOfSupplyLabel } from '../../common/utils/gst-states.util';
 
 export type OrderWithItems = SalesOrder & { items: OrderItem[] };
@@ -23,6 +23,22 @@ export function collectable(o: Pick<SalesOrder, 'deliveryRequired' | 'paymentMod
   if (!o.deliveryRequired || o.paymentMode === 'CREDIT') return 0;
   const due = o.grandTotal.minus(o.amountReceived);
   return due.gt(0) ? toNumber(due) : 0;
+}
+
+/**
+ * Delivered on a later business day (IST) than the wanted-by date; null until delivered. No wanted-by date is never late,
+ * as the dashboard's on-time figure counts it. GET /orders?late= applies the same rule in the database (order-list-filters.ts).
+ */
+export function isDeliveredLate(o: Pick<SalesOrder, 'deliveredAt' | 'wantedBy'>): boolean | null {
+  if (!o.deliveredAt) return null;
+  const wantedBy = formatDbDate(o.wantedBy);
+  return wantedBy !== null && businessDate(o.deliveredAt) > wantedBy;
+}
+
+/** A staff member named as the audit trail names them: null when there is no id or the staff directory has no name for it. */
+export function staffRef(id: string | null, names: Map<string, string>) {
+  const fullName = id ? names.get(id) : undefined;
+  return id && fullName ? { id, fullName } : null;
 }
 
 export function toItemView(i: OrderItem) {
@@ -61,6 +77,7 @@ function derivedFields(o: SalesOrder) {
     editable: isEditable(o),
     onLoadingTruck: !!o.deliveryTripId && !OFF_THE_BAY.includes(o.status),
     collectable: collectable(o),
+    deliveredLate: isDeliveredLate(o),
   };
 }
 
@@ -96,6 +113,12 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
     deliveryTripId: o.deliveryTripId,
     tripNumber: o.tripNumber,
     vehicleReg: o.vehicleReg,
+    // The godown person who last verified or flagged the pick, the driver of the trip the order is on, and the driver who
+    // delivered it (GET /orders adds their names)
+    inventoryCheckerId: o.inventoryCheckerId,
+    tripDriverId: o.tripDriverId,
+    deliveredByDriverId: o.deliveredByDriverId,
+    deliveredAt: o.deliveredAt?.toISOString() ?? null,
     itemCount: o._count?.items,
     billingAgentId: o.billingAgentId,
     // Who is responsible at the billing stages: the handover moves this, never the clerk who raised it
@@ -132,6 +155,7 @@ export function toOrderView(o: OrderWithItems) {
     tripNumber: o.tripNumber,
     vehicleReg: o.vehicleReg,
     tripStopPriority: o.tripStopPriority,
+    tripDriverId: o.tripDriverId,
     placeOfSupply: o.placeOfSupply,
     placeOfSupplyLabel: placeOfSupplyLabel(o.placeOfSupply),
     isInterState: o.isInterState,

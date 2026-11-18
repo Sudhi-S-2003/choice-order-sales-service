@@ -16,9 +16,11 @@ import { dateRange, orderByStable, searchAcross } from '../../common/dto/list-qu
 import { ERROR_CODES, KAFKA_EVENTS, seriesPrefixFor } from '../../common/constants/business.constants';
 import { formatInr, toNumber, ZERO } from '../../common/utils/money.util';
 import { businessDate, businessDayRange, toDbDate } from '../../common/utils/date.util';
-import { auditAction, isEditable, isReloading, OrderWithItems, reservationFields, toOrderSummary, toOrderView, toRecentActivity } from './order-view.mapper';
+import { auditAction, isEditable, isReloading, OrderWithItems, reservationFields, staffRef, toOrderSummary, toOrderView, toRecentActivity } from './order-view.mapper';
+import { checkedByWhere, deliveredLateWhere, driverWhere } from './order-list-filters';
 import { approvalCovers, NO_DISCOUNT, PriceApproval, PriceCheck, rateOverrideDetails, resolveDiscount } from './price-check';
 import { DUPLICATE_SCAN_LIMIT, DUPLICATE_WINDOW_MS, duplicateWarnings, OrderWarning } from './duplicate-check';
+import { countOf } from '../../common/utils/plural.util';
 
 const RATE_OVERRIDE_NOTE = 'RATE_OVERRIDE: ';
 const OVERVIEW_RECENT_ENTRIES = 8;
@@ -600,7 +602,7 @@ export class OrdersService {
         status: OrderStatus.PENDING_INVENTORY,
         note: act(
           'SUBMITTED',
-          `Submitted to inventory; ${r.toPick} line(s) to pick${r.kept ? `, ${r.kept} kept as verified` : ''}${order.deliveryTripId ? `; stays on ${r.trip} for the security re-check` : ''}${creditWarning(r.credit)}`,
+          `Submitted to inventory; ${countOf(r.toPick, 'line')} to pick${r.kept ? `, ${r.kept} kept as verified` : ''}${order.deliveryTripId ? `; stays on ${r.trip} for the security re-check` : ''}${creditWarning(r.credit)}`,
         ),
       };
     }
@@ -653,8 +655,19 @@ export class OrdersService {
     if (createdAt) where.createdAt = createdAt;
     const invoicedAt = dateRange(query.invoiceFrom, query.invoiceTo);
     if (invoicedAt) where.invoicedAt = invoicedAt;
+    // Sorted by deliveredAt, the list is the delivered orders, so the keyset has no block of nulls to walk and the
+    // (companyId, deliveredAt, id) index gives the order both ways. Prisma cannot declare a NULLS LAST index (AGENT.md §3.3)
+    const byDelivery = query.sortBy === 'deliveredAt';
+    const deliveredAt = dateRange(query.deliveredFrom, query.deliveredTo) ?? (byDelivery ? { not: null } : undefined);
+    if (deliveredAt) where.deliveredAt = deliveredAt;
     const or = searchAcross(query.search, ['orderNo', 'invoiceNo', 'customerName']);
     if (or) where.OR = or;
+    // Each of these is an OR of its own, so they sit under AND beside the search
+    const and: Prisma.SalesOrderWhereInput[] = [];
+    if (query.driverId) and.push(driverWhere(query.driverId));
+    if (query.checkedBy) and.push(checkedByWhere(query.checkedBy));
+    if (query.late !== undefined) and.push(deliveredLateWhere(query.late, query.deliveredFrom, query.deliveredTo));
+    if (and.length) where.AND = and;
 
     // page or cursor over the same order; invoicedAt is null until the order is billed (AGENT.md §3.3)
     const { rows, pagination, nextCursor } = await pageOrCursor(
@@ -665,7 +678,29 @@ export class OrdersService {
       (w) => this.prisma.salesOrder.count({ where: w }),
     );
 
-    return { items: rows.map(toOrderSummary), pagination, nextCursor };
+    const staffIds = rows.flatMap((o) => [o.inventoryCheckerId, o.tripDriverId, o.deliveredByDriverId]).filter((id): id is string => !!id);
+    const names = await this.listStaffNames([...new Set(staffIds)]);
+    const items = rows.map((o) => ({
+      ...toOrderSummary(o),
+      inventoryChecker: staffRef(o.inventoryCheckerId, names),
+      tripDriver: staffRef(o.tripDriverId, names),
+      deliveredByDriver: staffRef(o.deliveredByDriverId, names),
+    }));
+    return { items, pagination, nextCursor };
+  }
+
+  /**
+   * The names on a page of the order list, in one read. The list never fails for them: when the staff directory cannot be
+   * read, the rows keep their ids and the names are null.
+   */
+  private async listStaffNames(ids: string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) return new Map();
+    try {
+      return await this.staffReader.namesOf(ids);
+    } catch {
+      this.logger.warn('Staff names could not be read for the order list; the rows carry the ids only');
+      return new Map();
+    }
   }
 
   async getOrder(companyId: string, id: string) {

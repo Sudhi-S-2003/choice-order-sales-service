@@ -126,6 +126,7 @@ export class OrderPriceHoldService {
         tripNumber: null,
         vehicleReg: null,
         tripStopPriority: null,
+        tripDriverId: null,
       });
       // The picking card goes with the reservation, so a later submit is picked afresh
       await tx.orderItem.updateMany({

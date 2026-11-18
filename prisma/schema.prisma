@@ -126,6 +126,8 @@ model SalesOrder {
   tripNumber             String?
   vehicleReg             String?
   tripStopPriority       Int?
+  // The trip's driver while the order is on it: driverId on the dispatch events and trip_driver_changed. Null off a trip
+  tripDriverId           String?
   placeOfSupply          String
   isInterState           Boolean          @default(false)
   subtotal               Decimal          @db.Decimal(12, 2)
@@ -218,7 +220,11 @@ model SalesOrder {
   // LAST: edit its DROP INDEX out of any migration `prisma migrate dev` generates. The plain index above stays for the scan,
   // whose ascending order (nulls last) this one cannot give.
   @@index([companyId, channel, invoicedAt(sort: Desc)]) // Sales register by channel
-  @@index([companyId, deliveredAt(sort: Desc)]) // Dashboard: deliveries in a period
+  // Dashboard: deliveries in a period. The order list sorted by deliveredAt, which lists delivered orders only, page or cursor
+  @@index([companyId, deliveredAt(sort: Desc), id(sort: Desc)])
+  // GET /orders?driverId=: the orders a driver delivered, and those on the trip they drive now
+  @@index([companyId, deliveredByDriverId, deliveredAt(sort: Desc)])
+  @@index([companyId, tripDriverId])
   // Counter receipts, page or cursor. completedAt is never null on a receipt (complete() sets it with receiptNo), so the list
   // sorts it as not nullable and asks completedAt IS NOT NULL: this plain index serves it, skipping the orders never completed
   @@index([companyId, completedAt(sort: Desc), id(sort: Desc)])
@@ -279,6 +285,7 @@ model OrderAuditLog {
 
   @@index([orderId, timestamp])
   @@index([timestamp, id]) // The activity feed reads v_analytics_order_trail by (at, entry_id); read backwards, the desk overview's recent activity
+  @@index([actorId, timestamp]) // GET /orders?checkedBy=: the pick checks a godown person wrote
   @@map("order_audit_logs")
 }
 

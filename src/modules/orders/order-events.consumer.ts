@@ -26,6 +26,8 @@ import {
  *  - choice.compliance.einvoice_cancelled -> audit trail
  *  - choice.logistics.trip_assigned / trip_load_checked / trip_started / stop_* -> LOADING,
  *    LOAD_CHECKED, OUT_FOR_DELIVERY, RETURNED_TO_DEPOT, back to VERIFIED, or trip re-link
+ *  - choice.logistics.trip_driver_changed -> the trip's new driver on the orders still on it (tripDriverId). trip_assigned,
+ *    trip_released, trip_started, stop_added and stop_moved carry the trip's driverId too
  * An order in PRICE_HOLD never leaves it on an event: only the supervisor or an edit moves it (OrderWorkflowService).
  * Its card is ON_HOLD and refuses verify, so a verified can only have crossed the hold on the topics, or say that nothing was left to pick.
  */
@@ -118,6 +120,9 @@ export class OrderEventsConsumer implements OnApplicationBootstrap, OnModuleDest
           break;
         case KAFKA_EVENTS.STOP_ADDED:
           await this.workflow.handleStopAdded(value);
+          break;
+        case KAFKA_EVENTS.TRIP_DRIVER_CHANGED:
+          await this.workflow.handleTripDriverChanged(value);
           break;
         case KAFKA_EVENTS.DOCUMENT_MINTED:
           await this.workflow.handleDocumentMinted(value as ComplianceEnvelope<DocumentMintedPayload>);
