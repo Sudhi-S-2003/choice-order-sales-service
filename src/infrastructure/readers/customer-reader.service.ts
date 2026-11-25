@@ -7,13 +7,17 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
-import { Prisma, PriceLevel } from '@prisma/client';
+import { Prisma } from '@prisma/client';
 import { ERROR_CODES } from '../../common/constants/business.constants';
+import { CustomerPriceRow, CustomerPriceRule } from '../../common/utils/customer-price.util';
 import { toNumber } from '../../common/utils/money.util';
+import { CreditCycle, CreditTerms } from '../../common/utils/due-date.util';
+import { sqlInstant } from './pg-types';
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 export type CustomerChannel = 'INSTITUTIONAL' | 'RETAIL' | 'LULU';
 
+// Carries the customer's CreditTerms (creditDays, creditCycle), so it is what invoiceDueDate takes
 export interface CustomerCreditSnapshot {
   customerId: string;
   code: string;
@@ -21,12 +25,20 @@ export interface CustomerCreditSnapshot {
   customerType: CustomerType;
   gstin: string | null;
   stateCode: string;
-  defaultPriceLevel: PriceLevel;
+  // The customer's own price level, by inventory's code (P6e); null: the channel's
+  priceLevelCode: string | null;
   creditDays: number;
+  // Null means "Days" (creditDays). Release 0.1.0 (S2), appended to v_customer_credit_snapshot as credit_cycle
+  creditCycle: CreditCycle | null;
+  // False once the customer is deactivated (M3): no new order, customer change or counter sale. Appended as active
+  active: boolean;
+  // The fewest days a batch must have left to be sold to this customer; 0: none. Release 0.1.0 A7, appended as min_shelf_life_days
+  minShelfLifeDays: number;
   creditLimit: Prisma.Decimal;
   currentOutstanding: Prisma.Decimal;
   overdueAmount: Prisma.Decimal;
-  oldestOverdueDueDate: Date | null;
+  // The oldest overdue bill's due date, a business date (YYYY-MM-DD)
+  oldestOverdueDueDate: string | null;
   oldestOverdueRef: string | null;
   companyId: string;
   channel: CustomerChannel;
@@ -57,17 +69,29 @@ export interface OrderReceipt {
   components: Array<{ mode: string; amount: number }>;
 }
 
+/** A customer's row for an item: what the shared price function takes, and what the screen says of a typed one. */
 export interface CustomerPrice {
-  unitPrice: Prisma.Decimal;
+  row: CustomerPriceRow;
   source: string | null;
   sampleCount: number | null;
   lastDate: string | null;
   levelLabel: string | null;
 }
 
+/** What a customer's lines are priced with: its rows for the items, and its wider rules in force. */
+export interface CustomerPricing {
+  prices: Map<string, CustomerPrice>;
+  rules: CustomerPriceRule[];
+  /** The level its saved prices stand at, and whether it is active; absent when it has none. */
+  customer?: { level: string; active: boolean };
+}
+
+/** More rules than a customer can have active (receivables: 200). */
+const MAX_RULES = 500;
+
 /**
  * Direct read-only access to choice_customer_db (AGENT.md §3.5).
- * Reads ONLY the published contract views v_customer_credit_snapshot and v_customer_prices as the
+ * Reads ONLY the published contract views v_customer_credit_snapshot, v_customer_prices and v_customer_price_rules as the
  * read-only role; never the owner's tables, never writes.
  */
 @Injectable()
@@ -97,9 +121,10 @@ export class CustomerReaderService implements OnModuleDestroy {
     let rows: any[];
     try {
       ({ rows } = await this.pool.query(
-        `SELECT customer_id, code, name, customer_type, gstin, state_code, default_price_level,
+        `SELECT customer_id, code, name, customer_type, gstin, state_code, price_level_code,
                 credit_days, credit_limit, current_outstanding, overdue_amount, oldest_overdue_due_date,
-                company_id, channel, series_prefix, owner_id, sister_company, oldest_overdue_ref
+                company_id, channel, series_prefix, owner_id, sister_company, oldest_overdue_ref,
+                credit_cycle, active, min_shelf_life_days
            FROM v_customer_credit_snapshot
           WHERE customer_id = $1`,
         [customerId],
@@ -128,12 +153,17 @@ export class CustomerReaderService implements OnModuleDestroy {
       customerType: row.customer_type,
       gstin: row.gstin,
       stateCode: row.state_code,
-      defaultPriceLevel: row.default_price_level as PriceLevel,
+      priceLevelCode: row.price_level_code ?? null,
       creditDays: Number(row.credit_days),
+      // jsonb arrives parsed
+      creditCycle: (row.credit_cycle ?? null) as CreditCycle | null,
+      active: row.active === true,
+      minShelfLifeDays: Number(row.min_shelf_life_days ?? 0),
       creditLimit: new Prisma.Decimal(row.credit_limit),
       currentOutstanding: new Prisma.Decimal(row.current_outstanding),
       overdueAmount: new Prisma.Decimal(row.overdue_amount),
-      oldestOverdueDueDate: row.oldest_overdue_due_date ? this.asUtc(row.oldest_overdue_due_date) : null,
+      // A DATE: its YYYY-MM-DD text (pg-types)
+      oldestOverdueDueDate: row.oldest_overdue_due_date ?? null,
       oldestOverdueRef: row.oldest_overdue_ref ?? null,
       companyId: row.company_id,
       channel: row.channel,
@@ -144,37 +174,47 @@ export class CustomerReaderService implements OnModuleDestroy {
   }
 
   /**
-   * Credit days of several customers in one read, for a trip release that charges many stops. A customer the view does
-   * not know is a 404, as getCreditSnapshot answers for one.
+   * Credit terms (days and cycle) of several customers in one read, for a trip release that charges many stops. A customer
+   * the view does not know is a 404, as getCreditSnapshot answers for one.
    */
-  async creditDaysOf(customerIds: string[]): Promise<Map<string, number>> {
+  async creditTermsOf(customerIds: string[]): Promise<Map<string, CreditTerms>> {
     const ids = [...new Set(customerIds)];
     if (!ids.length) return new Map();
     const rows = await this.read(
       'Customer',
-      `SELECT customer_id, credit_days FROM v_customer_credit_snapshot WHERE customer_id = ANY($1::text[])`,
+      `SELECT customer_id, credit_days, credit_cycle FROM v_customer_credit_snapshot WHERE customer_id = ANY($1::text[])`,
       [ids],
     );
-    const days = new Map<string, number>(rows.map((r) => [r.customer_id as string, Number(r.credit_days)]));
-    const missing = ids.find((id) => !days.has(id));
+    const terms = new Map<string, CreditTerms>(
+      rows.map((r) => [r.customer_id as string, { creditDays: Number(r.credit_days), creditCycle: (r.credit_cycle ?? null) as CreditCycle | null }]),
+    );
+    const missing = ids.find((id) => !terms.has(id));
     if (missing) {
       throw new NotFoundException({ error: ERROR_CODES.CUSTOMER_NOT_FOUND, message: `Customer ${missing} does not exist` });
     }
-    return days;
+    return terms;
   }
 
   /**
-   * This customer's own prices, which override the level. A failed read is a 503: rates cannot be checked without them.
+   * This customer's prices for the items, which override the level, and its wider rules in force on the business date, in one
+   * statement (each part an index range; a customer without rules costs one probe). A failed read is a 503: rates cannot be checked
+   * without them.
    */
-  async customerPrices(companyId: string, customerId: string, itemIds: string[]): Promise<Map<string, CustomerPrice>> {
-    if (itemIds.length === 0) return new Map();
+  async customerPrices(companyId: string, customerId: string, itemIds: string[], day: string): Promise<CustomerPricing> {
+    if (itemIds.length === 0) return { prices: new Map(), rules: [] };
     let rows: any[];
     try {
       ({ rows } = await this.pool.query(
-        `SELECT item_id, unit_price, source, sample_count, last_date, level_label
+        `SELECT item_id, unit_price, source, sample_count, last_date, level_label, kind, base_level_code, percent, base_price, rule_id,
+                effective_from, effective_to, NULL::text AS scope, NULL::text AS scope_id, customer_level, customer_active
            FROM v_customer_prices
-          WHERE company_id = $1 AND customer_id = $2 AND item_id = ANY($3::text[])`,
-        [companyId, customerId, itemIds],
+          WHERE company_id = $1 AND customer_id = $2 AND item_id = ANY($3::text[])
+         UNION ALL
+         (SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, base_level_code, percent, NULL, rule_id, effective_from, effective_to, scope, scope_id, customer_level, customer_active
+           FROM v_customer_price_rules
+          WHERE company_id = $1 AND customer_id = $2 AND effective_from <= $4::date AND (effective_to IS NULL OR effective_to >= $4::date)
+          LIMIT ${MAX_RULES})`,
+        [companyId, customerId, itemIds, day],
       ));
     } catch (err: any) {
       this.logger.error(`choice_customer_db read failed: ${err.message}`);
@@ -183,18 +223,55 @@ export class CustomerReaderService implements OnModuleDestroy {
         message: 'Customer prices are temporarily unavailable',
       });
     }
-    return new Map(
-      rows.map((r) => [
-        r.item_id,
-        {
-          unitPrice: new Prisma.Decimal(r.unit_price),
-          source: r.source ?? null,
-          sampleCount: r.sample_count === null || r.sample_count === undefined ? null : Number(r.sample_count),
-          lastDate: this.asDateText(r.last_date),
-          levelLabel: r.level_label ?? null,
-        },
-      ]),
-    );
+    const decimal = (v: unknown) => (v === null || v === undefined ? null : new Prisma.Decimal(v as string));
+    const dates = (r: any) => ({ effectiveFrom: r.effective_from as string, effectiveTo: (r.effective_to ?? null) as string | null });
+    const on = (r: any) => ({ baseLevelCode: r.base_level_code as string, percent: new Prisma.Decimal(r.percent) });
+    const toRow = (r: any): CustomerPriceRow =>
+      r.kind === 'FIXED'
+        ? { ...dates(r), kind: 'FIXED', unitPrice: new Prisma.Decimal(r.unit_price) }
+        : r.kind === 'RULE'
+          ? { ...dates(r), ...on(r), kind: 'RULE', ruleId: r.rule_id ?? null, unitPrice: decimal(r.unit_price), basePrice: decimal(r.base_price) }
+          : { ...dates(r), ...on(r), kind: 'PERCENT', unitPrice: decimal(r.unit_price), basePrice: decimal(r.base_price) };
+    return {
+      prices: new Map(
+        rows
+          .filter((r) => r.item_id !== null)
+          .map((r) => [
+            r.item_id,
+            {
+              row: toRow(r),
+              source: r.source ?? null,
+              sampleCount: r.sample_count === null || r.sample_count === undefined ? null : Number(r.sample_count),
+              lastDate: r.last_date ?? null,
+              levelLabel: r.level_label ?? null,
+            },
+          ]),
+      ),
+      rules: rows.filter((r) => r.item_id === null).map((r) => ({ ...dates(r), ...on(r), ruleId: r.rule_id, scope: r.scope, scopeId: r.scope_id ?? null })),
+      // Of any row: a customer with none has nothing saved to be behind
+      ...(rows[0]?.customer_level ? { customer: { level: rows[0].customer_level as string, active: rows[0].customer_active === true } } : {}),
+    };
+  }
+
+  /**
+   * Whether a refresh that covers these prices of the customer is stopped (v_price_refreshes, P6e): asked only for prices that are
+   * behind. Only a word on the screen, so a view that is down answers none rather than failing the check.
+   */
+  async stoppedRefreshes(companyId: string, customerId: string, itemIds: string[]): Promise<Set<string>> {
+    try {
+      const { rows } = await this.pool.query(
+        `SELECT kind, key FROM v_price_refreshes WHERE company_id = $1 AND kind_key = 'CUSTOMER' AND key = $2 AND state = 'STOPPED'
+         UNION ALL SELECT kind, key FROM v_price_refreshes WHERE company_id = $1 AND kind_key = 'ITEM' AND key = ANY($3::text[]) AND state = 'STOPPED'
+         UNION ALL (SELECT kind, key FROM v_price_refreshes WHERE company_id = $1 AND kind_key = 'LEVEL' AND state = 'STOPPED' LIMIT 1)
+         LIMIT 500`,
+        [companyId, customerId, itemIds],
+      );
+      const items = rows.filter((r: any) => r.kind === 'ITEM').map((r: any) => r.key as string);
+      return new Set(rows.some((r: any) => r.kind !== 'ITEM') ? itemIds : items);
+    } catch (err: any) {
+      this.logger.warn(`v_price_refreshes read failed: ${err.message}`);
+      return new Set();
+    }
   }
 
   /** The company's outstanding and what is past its due date, for the desk overview. A failed read is a 503. */
@@ -217,14 +294,14 @@ export class CustomerReaderService implements OnModuleDestroy {
 
   /** Receipts in [start, end) by tender mode, every mode present, for the desk overview. A failed read is a 503. */
   async collectionsBetween(companyId: string, start: Date, end: Date): Promise<CollectionsSummary> {
-    // created_at is timestamp(3) holding UTC, and an ISO string cast to timestamp keeps exactly those digits
-    const range = [companyId, start.toISOString(), end.toISOString()];
+    // created_at is timestamptz (P9): the range goes as ISO instants cast to timestamptz, so no zone can shift it
+    const range = [companyId, sqlInstant(start), sqlInstant(end)];
     const [modes, totals] = await Promise.all([
       this.read(
         'Collections',
         `SELECT mode, SUM(amount) AS amount
            FROM v_receipt_components
-          WHERE company_id = $1 AND created_at >= $2::timestamp AND created_at < $3::timestamp
+          WHERE company_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
           GROUP BY mode`,
         range,
       ),
@@ -232,7 +309,7 @@ export class CustomerReaderService implements OnModuleDestroy {
         'Collections',
         `SELECT COALESCE(SUM(total), 0) AS total
            FROM v_receipts
-          WHERE company_id = $1 AND created_at >= $2::timestamp AND created_at < $3::timestamp`,
+          WHERE company_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz`,
         range,
       ),
     ]);
@@ -259,7 +336,7 @@ export class CustomerReaderService implements OnModuleDestroy {
       receiptNo: r.receipt_no,
       context: r.context,
       total: toNumber(r.total),
-      createdAt: this.asUtc(r.created_at).toISOString(),
+      createdAt: (r.created_at as Date).toISOString(),
       components: components.filter((c) => c.receipt_id === r.receipt_id).map((c) => ({ mode: c.mode, amount: toNumber(c.amount) })),
     }));
   }
@@ -290,27 +367,4 @@ export class CustomerReaderService implements OnModuleDestroy {
     }
   }
 
-  // pg parses a DATE at local midnight, so the local parts are the stored date
-  private asDateText(value: Date | string | null | undefined): string | null {
-    if (!value) return null;
-    if (typeof value === 'string') return value.slice(0, 10);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
-  }
-
-  // timestamp(3) without time zone holds UTC; pg parses it in local time, so re-read it as UTC
-  private asUtc(value: Date | string): Date {
-    if (typeof value === 'string') return new Date(`${value.replace(' ', 'T')}Z`);
-    return new Date(
-      Date.UTC(
-        value.getFullYear(),
-        value.getMonth(),
-        value.getDate(),
-        value.getHours(),
-        value.getMinutes(),
-        value.getSeconds(),
-        value.getMilliseconds(),
-      ),
-    );
-  }
 }

@@ -8,6 +8,8 @@ import { OrderPricingService } from './order-pricing.service';
 import { OrderPriceHoldService } from './order-price-hold.service';
 import { OrderEventsConsumer } from './order-events.consumer';
 import { TallyBringInService } from './tally-bring-in.service';
+import { CreditAllowanceService } from './credit-allowance.service';
+import { OrderClaimsService } from './order-claims.service';
 
 @Module({
   controllers: [OrdersController],
@@ -20,6 +22,8 @@ import { TallyBringInService } from './tally-bring-in.service';
     OrderPriceHoldService,
     OrderEventsConsumer,
     TallyBringInService,
+    CreditAllowanceService,
+    OrderClaimsService,
   ],
   exports: [OrdersService],
 })

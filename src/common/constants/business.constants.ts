@@ -1,4 +1,4 @@
-import { OrderStatus, SalesChannel, PriceLevel } from '@prisma/client';
+import { OrderStatus, SalesChannel } from '@prisma/client';
 
 /**
  * Choice ERP Order & Sales business constants.
@@ -14,12 +14,6 @@ export const CREDIT_RULES = {
   OVERDUE_GRACE_DAYS: Number(process.env.OVERDUE_GRACE_DAYS ?? 30),
 } as const;
 
-// Business day boundaries (Asia/Kolkata = UTC+05:30)
-export const BUSINESS_TZ_OFFSET_MINUTES = Number(
-  process.env.BUSINESS_TIMEZONE_OFFSET_MINUTES ?? 330,
-);
-
-export const PRICE_LEVELS = Object.values(PriceLevel);
 export const PAYMENT_MODES = ['CASH', 'UPI', 'CREDIT'];
 // The GST rates an item or a document line may carry (the owner, 18 Nov 2026): GST 2.0 (22 Sep 2025) added 40%, and 12% and
 // 28% stay for the goods the business still bills at them. The same list in inventory, order-sales, procurement and
@@ -108,7 +102,29 @@ export const DISCREPANCY_LABELS: Record<string, string> = {
   SHORTAGE: 'Insufficient Physical Stock',
   DAMAGED: 'Physical Damage / Packaging Leak',
   EXPIRED: 'Near Expiry / Expired Batch',
-  WRONG_BRAND_BATCH: 'Wrong Brand Stored in Location',
+  // D-B8 (release 0.1.0 A7): the old WRONG_BRAND_BATCH split in two
+  WRONG_BRAND: 'Wrong Brand Stored in Location',
+  WRONG_BATCH: 'Wrong Batch Picked',
+};
+
+/**
+ * Why the godown could not reserve an order (choice.inventory.reservation_failed, reasonCode, release 0.1.0 A7), in the words
+ * billing reads on the draft it gets back. The godown's own message follows, with the item and how much is short. A code not
+ * listed (the stock reasons) shows the godown's message alone, as before.
+ */
+export const RESERVATION_FAILURE_WORDS: Record<string, { lead: string; next: string }> = {
+  BATCH_EXPIRED: {
+    lead: 'The chosen batch has expired, so it cannot be sold.',
+    next: 'Choose another batch and submit again.',
+  },
+  SHELF_LIFE_SHORT: {
+    lead: "Not enough stock has the customer's minimum shelf life left.",
+    next: 'Choose a batch (one with fewer days left needs a reason and the supervisor’s approval) or cut the quantity, then submit again.',
+  },
+  CHOSEN_BATCH_UNAVAILABLE: {
+    lead: 'The chosen batch is no longer in stock, and no other batch covers the line.',
+    next: 'Choose another batch or cut the quantity, then submit again.',
+  },
 };
 
 export const CHANNEL_LABEL: Record<SalesChannel, string> = { INSTITUTIONAL: 'Institutional', RETAIL: 'Retail', LULU: 'Lulu' };
@@ -137,6 +153,11 @@ export const KAFKA_EVENTS = {
   ORDER_COUNTER_COMPLETED: 'choice.order.counter_completed',
   // An invoice, or part of one, went on the customer's account: customer-receivables posts the bill
   ORDER_CHARGED_TO_ACCOUNT: 'choice.order.charged_to_account',
+  // At invoicing (trip release, counter completion), never at submit: the lines billed off their list or customer rate (A9).
+  // inventory records each as an INVOICE_RATE rate change. Keyed rate:<orderId>; no cost
+  ORDER_INVOICE_RATE_OVERRIDDEN: 'choice.order.invoice_rate_overridden',
+  // Lines of a saved order whose saved customer price was behind its base price (P6e): receivables works them out again
+  CUSTOMER_PRICE_STALE: 'choice.order.customer_price_stale',
   INVENTORY_VERIFIED: 'choice.inventory.verified',
   INVENTORY_DISCREPANCY: 'choice.inventory.discrepancy',
   INVENTORY_RECHECK_REQUESTED: 'choice.inventory.recheck_requested',
@@ -155,6 +176,7 @@ export const KAFKA_EVENTS = {
   TRIP_DRIVER_CHANGED: 'choice.logistics.trip_driver_changed',
   DOCUMENT_MINTED: 'choice.compliance.document_minted',
   EINVOICE_CANCELLED: 'choice.compliance.einvoice_cancelled',
+  EWAY_BILL_CANCELLED: 'choice.compliance.eway_bill_cancelled',
 } as const;
 
 export const ERROR_CODES = {
@@ -181,11 +203,18 @@ export const ERROR_CODES = {
   ITEM_NOT_FOUND: 'ITEM_NOT_FOUND',
   PAYMENT_MISMATCH: 'PAYMENT_MISMATCH',
   CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
+  // A deactivated customer (M3, release 0.1.0): no new order, customer change or counter sale. Orders already placed go on
+  CUSTOMER_INACTIVE: 'CUSTOMER_INACTIVE',
+  // A price level typed on an order that this book does not have, or that is inactive (P6e)
+  PRICE_LEVEL_NOT_FOUND: 'PRICE_LEVEL_NOT_FOUND',
+  LEVEL_INACTIVE: 'LEVEL_INACTIVE',
   DOWNSTREAM_UNAVAILABLE: 'DOWNSTREAM_UNAVAILABLE',
   INVALID_COMPANY: 'INVALID_COMPANY',
   CHANNEL_REASON: 'CHANNEL_REASON',
   PRICE_REASON: 'PRICE_REASON',
   PRICE_APPROVAL_NEEDED: 'PRICE_APPROVAL_NEEDED',
+  // A draft whose counter sale is being taken (its tenders are on it): not edited or sold again until that sale ends
+  SALE_IN_PROGRESS: 'SALE_IN_PROGRESS',
   // A Tally entry the app's rules refuse (docs/architecture/tally-bring-in-contract.md): nothing was created
   BRING_IN_REFUSED: 'BRING_IN_REFUSED',
   // A brought-in order still waiting for its invoice is finished only by repeating the bring-in
@@ -194,4 +223,38 @@ export const ERROR_CODES = {
   INVALID_DATE_RANGE: 'INVALID_DATE_RANGE',
   // GET /orders?late= without deliveredFrom and deliveredTo
   DELIVERED_DATES_REQUIRED: 'DELIVERED_DATES_REQUIRED',
+  // The supervisor's credit allowance (release 0.1.0, S2): never for a customer without a credit facility; it must cover the
+  // part of the bill being approved that is not yet approved; a change or revoke only while it runs, with a reason
+  NO_CREDIT_FACILITY: 'NO_CREDIT_FACILITY',
+  ALLOWANCE_TOO_SMALL: 'ALLOWANCE_TOO_SMALL',
+  ALLOWANCE_NOT_FOUND: 'ALLOWANCE_NOT_FOUND',
+  ALLOWANCE_ENDED: 'ALLOWANCE_ENDED',
+  // Another allowance for the same customer was given at the same moment
+  ALLOWANCE_CHANGED: 'ALLOWANCE_CHANGED',
+  END_IN_PAST: 'END_IN_PAST',
+  INVALID_END_DATE: 'INVALID_END_DATE',
+  REASON_REQUIRED: 'REASON_REQUIRED',
+  // Batch choice and minimum shelf life (release 0.1.0 A7). An instant counter sale cannot wait for the supervisor, so a batch
+  // with fewer days left than the customer's minimum is refused there
+  SHELF_LIFE_SHORT: 'SHELF_LIFE_SHORT',
+  // "Use batch X" on an expired batch (D-B6); or the picked batch is no longer stock of that item at that godown
+  BATCH_EXPIRED: 'BATCH_EXPIRED',
+  CHOSEN_BATCH_GONE: 'CHOSEN_BATCH_GONE',
+  // "Use batch X" on a short batch without the reason it needs
+  SHELF_NOTE_REQUIRED: 'SHELF_NOTE_REQUIRED',
+  // The discrepancy actions: the line is not on the order, or not flagged as a wrong batch
+  LINE_NOT_FOUND: 'LINE_NOT_FOUND',
+  NOT_WRONG_BATCH: 'NOT_WRONG_BATCH',
+  // Claim tags (A10): only an invoiced sale (released or completed, not cancelled) is tagged; untagging what has no tag; a
+  // supplier that is not in this company's book
+  ORDER_NOT_INVOICED: 'ORDER_NOT_INVOICED',
+  CLAIM_NOT_FOUND: 'CLAIM_NOT_FOUND',
+  SUPPLIER_NOT_FOUND: 'SUPPLIER_NOT_FOUND',
+  SUPPLIER_INACTIVE: 'SUPPLIER_INACTIVE',
+  // A list's sort with a filter no index serves it with (the paging audit)
+  SORT_NOT_SUPPORTED: 'SORT_NOT_SUPPORTED',
+  // A claim's brand (P6 M6): inventory's own codes for its lists
+  TAXON_NOT_FOUND: 'TAXON_NOT_FOUND',
+  TAXON_INACTIVE: 'TAXON_INACTIVE',
+  TAXON_MERGED: 'TAXON_MERGED',
 } as const;

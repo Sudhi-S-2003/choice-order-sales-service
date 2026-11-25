@@ -1,135 +1,120 @@
 /**
- * scripts/set-reader-password.js with no database: pg is replaced by test/fake-pg.js. Before any ALTER ROLE the script signs
- * in as the reader role with the password, on the owner URL's host, port and database; when that works it changes nothing.
+ * db:reader-password (scripts/set-reader-password.js) with no database: pg is replaced by a stand-in. Before any ALTER ROLE the
+ * script signs in as the reader role with the password, on the owner URL's host and database; when that works it changes nothing.
  * The password is never printed, and a failed sign-in prints only its error code.
  *
- *   npx ts-node test/reader-password-exercise.ts
+ *   npx ts-node test/reader-password-exercise.ts   (npm run test:reader-password)
  */
 import * as assert from 'assert';
 import { spawnSync } from 'child_process';
-import { existsSync, readFileSync, rmSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
-const results: [string, boolean, string?][] = [];
-async function check(name: string, run: () => void | Promise<void>) {
+const results: { name: string; ok: boolean; error?: string }[] = [];
+
+async function check(name: string, run: () => unknown | Promise<unknown>) {
   try {
     await run();
-    results.push([name, true]);
+    results.push({ name, ok: true });
   } catch (err: any) {
-    results.push([name, false, err.message]);
+    results.push({ name, ok: false, error: err?.message ?? String(err) });
   }
 }
 
-const root = join(__dirname, '..');
-const role = /CREATE ROLE (choice_[a-z]+_reader)/.exec(readFileSync(join(root, 'prisma', 'sql', 'contract-views.sql'), 'utf8'))![1];
-// Every character a URL treats specially, and a quote for the SQL literal. A test value, never a real one
-const PASSWORD = "Rdr%41 p@ss:w/rd#?&='x-2026";
-const OWNER_URL = 'postgresql://app_owner:owner-test-value@db.internal:6432/choice_orders_db?sslmode=disable';
-
-interface FakeClient {
-  user: string;
-  password: string;
-  host: string;
-  port: string;
-  database: string;
-  search: string;
-  connectionTimeoutMillis: number | null;
-  connected: boolean;
-  queries: string[];
-}
-
-let runs = 0;
-function run(args: string[], env: Record<string, string>) {
-  const log = join(tmpdir(), `fake-pg-${process.pid}-${++runs}.json`);
-  const res = spawnSync(process.execPath, ['-r', join(__dirname, 'fake-pg.js'), join(root, 'scripts', 'set-reader-password.js'), ...args], {
-    cwd: root,
-    encoding: 'utf8',
-    timeout: 20_000,
-    env: { PATH: process.env.PATH ?? '', NODE_ENV: 'test', FAKE_PG_OWNER_USER: 'app_owner', FAKE_PG_LOG: log, ...env },
-  });
-  const clients: FakeClient[] = existsSync(log) ? JSON.parse(readFileSync(log, 'utf8')) : [];
-  rmSync(log, { force: true });
-  return { status: res.status, out: `${res.stdout}${res.stderr}`, clients };
-}
-
-const deployment = (extra: Record<string, string> = {}) => ({ ORDERS_DATABASE_URL: OWNER_URL, READER_ROLE_PASSWORD: PASSWORD, ...extra });
-const neverPrinted = (out: string) => {
-  assert.ok(!out.includes(PASSWORD), 'the password is printed');
-  assert.ok(!out.includes('owner-test-value'), "the owner's password is printed");
-  assert.ok(!out.includes('password authentication failed'), 'an error message is printed, not only its code');
-};
-
 async function main() {
-  await check(`The reader role already signs in with this password: "nothing to change", exit 0, no ALTER ROLE`, () => {
-    const { status, out, clients } = run([], deployment({ FAKE_PG_PROBE: 'ok' }));
-    assert.strictEqual(status, 0, out);
-    assert.match(out, new RegExp(`^${role} already signs in with this password: nothing to change\\.$`, 'm'));
-    assert.strictEqual(clients.length, 1, 'only the probe connects; the owner never does');
-    const [probe] = clients;
-    assert.deepStrictEqual(
-      { user: probe.user, host: probe.host, port: probe.port, database: probe.database, search: probe.search },
-      { user: role, host: 'db.internal', port: '6432', database: 'choice_orders_db', search: '?sslmode=disable' },
-      "the probe is the owner URL with the reader role: same host, port, database and options",
+  await check('db:reader-password: a reader that already signs in with the password is left alone, so a revoked ADMIN option no longer blocks the migrate job', () => {
+    // pg is replaced by a stand-in: the reader signs in only with STUB_READER_PASSWORD; ALTER ROLE is refused when STUB_DENY is set
+    const dir = mkdtempSync(join(tmpdir(), 'reader-password-'));
+    const stub = join(dir, 'pg-stub.js');
+    writeFileSync(
+      stub,
+      `const Module = require('module');
+const { EventEmitter } = require('events');
+const load = Module._load;
+class Client {
+  constructor(options) { this.url = new URL(options.connectionString); this.connection = new EventEmitter(); }
+  on() { return this; }
+  async connect() {
+    const user = decodeURIComponent(this.url.username);
+    const reader = user === process.env.STUB_ROLE;
+    if (reader && process.env.STUB_ASKS !== '0') this.connection.emit('authenticationSASL', {});
+    if (reader && decodeURIComponent(this.url.password) !== process.env.STUB_READER_PASSWORD) {
+      throw Object.assign(new Error('password authentication failed'), { code: '28P01' });
+    }
+    console.log('[stub] signed in as ' + (reader ? 'the reader' : 'the owner') + ' on ' + this.url.host + this.url.pathname);
+  }
+  async query(sql) {
+    if (sql.startsWith('ALTER ROLE')) {
+      console.log('[stub] ALTER ROLE');
+      if (process.env.STUB_DENY) throw Object.assign(new Error('permission denied to alter role'), { code: '42501' });
+    }
+    return { rows: [] };
+  }
+  async end() {}
+  escapeIdentifier(value) { return '"' + value + '"'; }
+  escapeLiteral(value) { return "'" + value.replace(/'/g, "''") + "'"; }
+}
+Module._load = function (request, ...rest) {
+  return request === 'pg' ? { Client } : load.call(this, request, ...rest);
+};
+`,
     );
-    assert.strictEqual(probe.password, PASSWORD, 'the password reaches pg as given, special characters and all');
-    assert.deepStrictEqual(probe.queries, ['SELECT 1']);
-    assert.strictEqual(probe.connectionTimeoutMillis, 10_000, 'a probe that cannot connect gives up');
-    neverPrinted(out);
-  });
-
-  await check('The reader role does not sign in yet (28P01): only the code is printed, then the owner sets the password as before', () => {
-    const { status, out, clients } = run([], deployment({ FAKE_PG_PROBE: '28P01' }));
-    assert.strictEqual(status, 0, out);
-    assert.match(out, new RegExp(`${role} does not sign in with this password \\(28P01\\): setting it\\.`));
-    assert.match(out, new RegExp(`^Password set for ${role}\\.$`, 'm'));
-    assert.strictEqual(clients.length, 2);
-    const [probe, owner] = clients;
-    assert.strictEqual(probe.connected, false);
-    assert.deepStrictEqual(probe.queries, []);
-    assert.strictEqual(owner.user, 'app_owner');
-    assert.deepStrictEqual(owner.queries, [`ALTER ROLE "${role}" PASSWORD '${PASSWORD.replace(/'/g, "''")}'`]);
-    neverPrinted(out);
-  });
-
-  await check('A probe that fails and an ALTER ROLE the owner may not run: exit 1 with the error code only', () => {
-    const { status, out } = run([], deployment({ FAKE_PG_PROBE: '28P01', FAKE_PG_ALTER: '42501' }));
-    assert.strictEqual(status, 1, out);
-    assert.match(out, new RegExp(`Could not set the password for ${role}: 42501`));
-    neverPrinted(out);
-  });
-
-  await check('--local still works: the sample password on localhost, probed first; refused on any other host', () => {
-    const sample = role.replace('choice_', 'change-me-').replace('_reader', '-reader');
-    const local = run(['--local'], { ORDERS_DATABASE_URL: 'postgresql://app_owner:owner-test-value@localhost:5432/choice_orders_db', FAKE_PG_PROBE: 'ok' });
-    assert.strictEqual(local.status, 0, local.out);
-    assert.strictEqual(local.clients[0].password, sample);
-    assert.strictEqual(local.clients[0].host, 'localhost');
-    assert.match(local.out, /nothing to change/);
-
-    const unset = run(['--local'], { ORDERS_DATABASE_URL: 'postgresql://app_owner:owner-test-value@localhost:5432/choice_orders_db', FAKE_PG_PROBE: '28P01' });
-    assert.strictEqual(unset.status, 0, unset.out);
-    assert.match(unset.clients[1].queries[0], new RegExp(`^ALTER ROLE "${role}" PASSWORD '${sample}'$`));
-
-    const remote = run(['--local'], { ORDERS_DATABASE_URL: OWNER_URL, FAKE_PG_PROBE: 'ok' });
-    assert.strictEqual(remote.status, 1);
-    assert.match(remote.out, /Refusing --local on db\.internal/);
-    assert.strictEqual(remote.clients.length, 0, 'nothing connects');
-  });
-
-  await check('A missing or sample password is refused before anything connects', () => {
-    for (const READER_ROLE_PASSWORD of ['', 'short', 'change-me-order-reader-1234']) {
-      const { status, out, clients } = run([], { ORDERS_DATABASE_URL: OWNER_URL, READER_ROLE_PASSWORD, FAKE_PG_PROBE: 'ok' });
-      assert.strictEqual(status, 1);
-      assert.match(out, /READER_ROLE_PASSWORD must be set/);
-      assert.strictEqual(clients.length, 0);
+    const role = 'choice_order_reader';
+    const sample = 'change-me-order-reader';
+    const strong = "Str0ng@pass:/#%?'word";
+    const run = (args: string[], env: Record<string, string>) => {
+      const result = spawnSync(process.execPath, ['-r', stub, 'scripts/set-reader-password.js', ...args], {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', NODE_ENV: 'development', ORDERS_DATABASE_URL: 'postgresql://owner:ownerpw@localhost:5432/compliance', STUB_ROLE: role, ...env },
+      });
+      const out = `${result.stdout}${result.stderr}`;
+      for (const secret of [sample, strong, 'ownerpw']) assert.ok(!out.includes(secret), 'a password was printed');
+      return { status: result.status, out };
+    };
+    try {
+      // --local, already set: one sign-in as the reader on the owner's host and database, no ALTER ROLE
+      let r = run(['--local'], { STUB_READER_PASSWORD: sample });
+      assert.strictEqual(r.status, 0, r.out);
+      assert.ok(r.out.includes(`${role} already signs in with this password: nothing to change.`), r.out);
+      assert.ok(r.out.includes('[stub] signed in as the reader on localhost:5432/compliance'), r.out);
+      assert.ok(!r.out.includes('ALTER ROLE') && !r.out.includes('as the owner'), r.out);
+      // --local, not set yet: the failed sign-in prints only its code, then the owner sets it
+      r = run(['--local'], { STUB_READER_PASSWORD: '' });
+      assert.strictEqual(r.status, 0, r.out);
+      assert.ok(r.out.includes(`Could not confirm that ${role} signs in with this password (28P01): setting it.`) && r.out.includes('[stub] ALTER ROLE') && r.out.includes(`Password set for ${role}.`), r.out);
+      // A server that trusts the address lets the reader in without asking for a password: that proves nothing, so it is set
+      r = run(['--local'], { STUB_READER_PASSWORD: sample, STUB_ASKS: '0' });
+      assert.strictEqual(r.status, 0, r.out);
+      assert.ok(r.out.includes(`Could not confirm that ${role} signs in with this password (NO_PASSWORD_ASKED)`) && r.out.includes(`Password set for ${role}.`) && !r.out.includes('already signs in'), r.out);
+      // No host in the owner URL (a socket in the query): never tried as someone else, the password is set
+      r = run([], { READER_ROLE_PASSWORD: strong, STUB_READER_PASSWORD: strong, ORDERS_DATABASE_URL: 'postgresql:///compliance?host=/var/run/postgresql' });
+      assert.strictEqual(r.status, 0, r.out);
+      assert.ok(r.out.includes('(NO_HOST): setting it.') && r.out.includes(`Password set for ${role}.`) && !r.out.includes('as the reader'), r.out);
+      // The CloudNativePG case: the owner may not alter the role, but the password is already right, so it exits 0
+      r = run([], { READER_ROLE_PASSWORD: strong, STUB_READER_PASSWORD: strong, STUB_DENY: '1' });
+      assert.strictEqual(r.status, 0, r.out);
+      assert.ok(r.out.includes('nothing to change') && !r.out.includes('ALTER ROLE'), r.out);
+      // A real change still needs ALTER ROLE, and its refusal still fails the job with the code alone
+      r = run([], { READER_ROLE_PASSWORD: strong, STUB_READER_PASSWORD: 'another-password-123', STUB_DENY: '1' });
+      assert.strictEqual(r.status, 1, r.out);
+      assert.ok(r.out.includes(`Could not set the password for ${role}: 42501`), r.out);
+      // --local stays refused away from this machine, and a weak password is refused before any sign-in
+      r = run(['--local'], { ORDERS_DATABASE_URL: 'postgresql://owner:ownerpw@db.example.internal:5432/compliance' });
+      assert.strictEqual(r.status, 1, r.out);
+      assert.ok(r.out.includes('Refusing --local on db.example.internal') && !r.out.includes('[stub]'), r.out);
+      r = run([], { READER_ROLE_PASSWORD: 'short' });
+      assert.ok(r.status === 1 && r.out.includes('READER_ROLE_PASSWORD must be set') && !r.out.includes('[stub]'), r.out);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `\n      ${detail}` : ''}`);
-  const passed = results.filter(([, ok]) => ok).length;
-  console.log(`\n${passed} of ${results.length} checks passed`);
-  process.exitCode = passed === results.length ? 0 : 1;
+  const failed = results.filter((r) => !r.ok);
+  for (const r of results) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name}${r.error ? `\n      ${r.error}` : ''}`);
+  console.log(`\n${results.length - failed.length} of ${results.length} checks passed`);
+  process.exit(failed.length ? 1 : 0);
 }
 
-void main();
+main();

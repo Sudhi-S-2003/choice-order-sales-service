@@ -18,10 +18,13 @@ import {
   MaxLength,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { DiscountReason, OrderPriority, OrderStatus, OverrideStatus, RateReason, SalesChannel, PriceLevel } from '@prisma/client';
+import { DiscountReason, OrderPriority, OrderStatus, OverrideStatus, RateReason, SalesChannel } from '@prisma/client';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
-import { BusinessDate, CsvIn, Cursor, FilterId, SearchText, SortBy, SortOrder } from '../../../common/dto/list-query';
-import { PAYMENT_MODES, PRICE_LEVELS } from '../../../common/constants/business.constants';
+import { BusinessDate, CsvIn, Cursor, FilterId, SAFE_ID, SearchText, SortBy, SortOrder } from '../../../common/dto/list-query';
+import { PAYMENT_MODES } from '../../../common/constants/business.constants';
+
+/** The code of a price level (inventory's price_levels); whether the book has it is the service's 404 (P6e). */
+const LEVEL_CODE = /^[A-Z][A-Z0-9_]{1,29}$/;
 
 export const MAX_ORDER_LINES = 200;
 export const TENDER_MODES = ['CASH', 'UPI', 'CARD', 'BANK', 'CHEQUE'];
@@ -29,6 +32,8 @@ export const TENDER_MODES = ['CASH', 'UPI', 'CARD', 'BANK', 'CHEQUE'];
 export const SETTLED_PAYMENT_MODES = [...TENDER_MODES, 'CREDIT', 'SPLIT'];
 // What sales_orders.discountAmount can hold
 export const MAX_DISCOUNT = 9_999_999_999.99;
+/** The most a line's rate may be: inventory's and receivables' prices stop there too. */
+export const MAX_RATE = 99_999_999.99;
 
 export class OrderLineDto {
   // Existing order line this row edits (untouched lines keep their pick and load checks)
@@ -51,9 +56,9 @@ export class OrderLineDto {
   quantity: number;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
-  @Max(9999999999)
+  @Max(MAX_RATE)
   unitPrice: number;
 
   // Needed at submit when the rate differs from the price that applies
@@ -66,6 +71,21 @@ export class OrderLineDto {
   @IsString()
   @MaxLength(500)
   rateNote?: string | null;
+
+  // The batch chosen for the line (release 0.1.0 A7), from the godown's batch list: taken first, then topped up from the
+  // next-earliest. Absent or null: earliest expiry first
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  @Matches(SAFE_ID, { message: 'chosenBatchId contains invalid characters' })
+  chosenBatchId?: string | null;
+
+  // Why a chosen batch with fewer days left than the customer's minimum is sold anyway: at least 3 characters at submit. The
+  // order then waits for the supervisor's approval
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  shelfNote?: string | null;
 }
 
 export class CreateOrderDto {
@@ -78,10 +98,10 @@ export class CreateOrderDto {
   @IsNotEmpty()
   customerId: string;
 
-  // Absent: the channel's default (RETAIL -> CASH_AND_CARRY, otherwise the customer's level)
+  // Absent: the customer's own price level, else its channel's (RETAIL -> CASH_AND_CARRY, LULU -> LULU)
   @IsOptional()
-  @IsIn(PRICE_LEVELS)
-  priceLevel?: PriceLevel;
+  @Matches(LEVEL_CODE, { message: "priceLevel is a price level's code" })
+  priceLevel?: string;
 
   // Absent: the customer's channel. Another channel needs channelReason (>= 3 chars)
   @IsOptional()
@@ -157,8 +177,8 @@ export class AdjustOrderDto {
   resubmitToInventory: boolean;
 
   @IsOptional()
-  @IsIn(PRICE_LEVELS)
-  priceLevel?: PriceLevel;
+  @Matches(LEVEL_CODE, { message: "priceLevel is a price level's code" })
+  priceLevel?: string;
 
   @IsOptional()
   @IsString()
@@ -180,6 +200,46 @@ export class AdjustOrderDto {
   @IsString()
   @MaxLength(500)
   discountNote?: string | null;
+}
+
+// POST /orders/:id/lines/:lineId/use-picked-batch (A7, D-B6): the line takes the batch the godown picked. A batch with fewer days
+// left than the customer's minimum needs the reason, and goes to the supervisor's price approval
+export class UsePickedBatchDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  shelfNote?: string;
+}
+
+/**
+ * A claim tag on an invoiced sale, or one of its lines (release 0.1.0 A10): POST /orders/:id/claim and
+ * POST /orders/:id/lines/:lineId/claim. A second POST replaces the tag. The brand is one of the item master's active brands (its
+ * id), the supplier any active one of procurement's directory; their names are read from there.
+ */
+export class ClaimTagDto {
+  @IsOptional()
+  @IsString()
+  @Matches(SAFE_ID)
+  @MaxLength(64)
+  brandId?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(SAFE_ID)
+  @MaxLength(64)
+  supplierId?: string;
+
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(9999999999)
+  expectedAmount: number;
+
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(500)
+  note?: string;
 }
 
 export class TenderComponentDto {
@@ -222,14 +282,21 @@ export class CounterPaymentDto {
 }
 
 export class CounterOrderDto {
+  // The saved draft this sale is made from: it becomes the sale and keeps its order number and links. Needs order:update too
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  @Matches(SAFE_ID, { message: 'orderId contains invalid characters' })
+  orderId?: string;
+
   @IsString()
   @IsNotEmpty()
   customerId: string;
 
-  // Absent: the channel's default (RETAIL -> CASH_AND_CARRY, otherwise the customer's level)
+  // Absent: the customer's own price level, else its channel's (RETAIL -> CASH_AND_CARRY, LULU -> LULU)
   @IsOptional()
-  @IsIn(PRICE_LEVELS)
-  priceLevel?: PriceLevel;
+  @Matches(LEVEL_CODE, { message: "priceLevel is a price level's code" })
+  priceLevel?: string;
 
   // Absent: the customer's channel. Another channel needs channelReason (>= 3 chars)
   @IsOptional()
@@ -330,7 +397,7 @@ export class TallyBringInLineDto {
   @Max(9999999)
   qty: number;
 
-  // Tally's rate. More than 2 decimals is not a rate the app can hold: refused in plain words, not as a 400
+  // Tally's rate. More than 4 decimals is not a rate the app can hold: refused in plain words, not as a 400
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 6 })
   @Min(0)
@@ -401,6 +468,111 @@ export class CreditDecisionDto {
   note?: string;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------
+// The supervisor's credit allowance (release 0.1.0, S2; choice-doc plans/0.1.0/S2-BUILD-CONTRACT.md section 7)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+export const CREDIT_ALLOWANCE_KINDS = ['TODAY', 'STANDING'] as const;
+// The status a list shows: ACTIVE runs today; ENDED is past its last day or replaced by a newer one; REVOKED by the supervisor
+export const CREDIT_ALLOWANCE_STATUSES = ['ACTIVE', 'ENDED', 'REVOKED'] as const;
+export const CREDIT_ALLOWANCE_SORT_COLUMNS = ['createdAt'] as const;
+// What credit_allowances.amountPerDay can hold
+export const MAX_ALLOWANCE = 9_999_999_999.99;
+
+export class CreditAllowanceGrantDto {
+  @IsIn(CREDIT_ALLOWANCE_KINDS)
+  kind: (typeof CREDIT_ALLOWANCE_KINDS)[number];
+
+  // Per day; at least the part of the bill being approved that is not yet approved (ALLOWANCE_TOO_SMALL)
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(MAX_ALLOWANCE)
+  amount: number;
+
+  // STANDING: the last day it runs, today or later; absent or null runs until revoked. TODAY ends today
+  @BusinessDate()
+  endDate?: string | null;
+}
+
+// POST /orders/:id/credit/approve
+export class CreditApprovalDto extends CreditDecisionDto {
+  // Given with the approval: absent means this bill only
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CreditAllowanceGrantDto)
+  allowance?: CreditAllowanceGrantDto;
+}
+
+// PUT /orders/credit-allowances/:id: what is absent stays as it is
+export class UpdateCreditAllowanceDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber({ maxDecimalPlaces: 2 })
+  @Min(0.01)
+  @Max(MAX_ALLOWANCE)
+  amount?: number;
+
+  // A standing allowance's last day, today or later; null runs it until revoked
+  @BusinessDate()
+  endDate?: string | null;
+
+  // Mandatory; a blank reason is 422 REASON_REQUIRED
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+// POST /orders/credit-allowances/:id/revoke
+export class RevokeCreditAllowanceDto {
+  // Mandatory; a blank reason is 422 REASON_REQUIRED
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class ListCreditAllowancesQueryDto extends PaginationQueryDto {
+  @FilterId()
+  customerId?: string;
+
+  // TODAY, STANDING or both (comma-separated); all when absent
+  @CsvIn(CREDIT_ALLOWANCE_KINDS)
+  kind?: (typeof CREDIT_ALLOWANCE_KINDS)[number][];
+
+  // Business dates on createdAt, the day it was given; inclusive
+  @BusinessDate()
+  from?: string;
+
+  @BusinessDate()
+  to?: string;
+
+  // Single status or comma-separated list; all when absent
+  @CsvIn(CREDIT_ALLOWANCE_STATUSES)
+  status?: (typeof CREDIT_ALLOWANCE_STATUSES)[number][];
+
+  // Default: createdAt descending (newest first)
+  @SortBy(CREDIT_ALLOWANCE_SORT_COLUMNS)
+  sortBy: string = 'createdAt';
+
+  @SortOrder()
+  sortOrder: 'asc' | 'desc' = 'desc';
+
+  // Keyset: the previous page's nextCursor, instead of page (AGENT.md §3.3)
+  @Cursor()
+  cursor?: string;
+}
+
+// GET /orders/credit-allowances/left?customerId=
+export class CreditAllowanceLeftQueryDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  @Matches(SAFE_ID, { message: 'id contains invalid characters' })
+  customerId: string;
+}
+
 export class PricePreviewLineDto {
   @IsOptional()
   @IsString()
@@ -410,6 +582,14 @@ export class PricePreviewLineDto {
   @IsNotEmpty()
   itemId: string;
 
+  // The godown the line will be sold from: its cost walks that godown's batches, as the order's will. Absent: every godown of
+  // the book (release 0.1.0, A6)
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  godownId?: string | null;
+
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 3 })
   @Min(0.001)
@@ -417,9 +597,9 @@ export class PricePreviewLineDto {
   quantity: number;
 
   @Type(() => Number)
-  @IsNumber({ maxDecimalPlaces: 2 })
+  @IsNumber({ maxDecimalPlaces: 4 })
   @Min(0)
-  @Max(9999999999)
+  @Max(MAX_RATE)
   unitPrice: number;
 
   @IsOptional()
@@ -430,6 +610,18 @@ export class PricePreviewLineDto {
   @IsString()
   @MaxLength(500)
   rateNote?: string | null;
+
+  // As on an order line (A7): the preview shows a short or expired choice before the order is sent
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  @Matches(SAFE_ID, { message: 'chosenBatchId contains invalid characters' })
+  chosenBatchId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  shelfNote?: string | null;
 }
 
 export class PricePreviewDto {
@@ -437,10 +629,17 @@ export class PricePreviewDto {
   @IsNotEmpty()
   customerId: string;
 
+  // The order being edited, when there is one: a deactivated customer already on it is previewed, as the edit itself allows (M3)
+  @IsOptional()
+  @IsString()
+  @Matches(SAFE_ID)
+  @MaxLength(64)
+  orderId?: string;
+
   // Absent: the channel's default, as on an order
   @IsOptional()
-  @IsIn(PRICE_LEVELS)
-  priceLevel?: PriceLevel;
+  @Matches(LEVEL_CODE, { message: "priceLevel is a price level's code" })
+  priceLevel?: string;
 
   // Absent: the customer's channel
   @IsOptional()
@@ -632,7 +831,8 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
   @IsBoolean()
   late?: boolean;
 
-  // Default: createdAt descending
+  // Default: createdAt descending; invoicedAt or deliveredAt order with invoice or delivery dates. A sort no index serves with these
+  // filters is 400 SORT_NOT_SUPPORTED (order-list-plan.ts)
   @SortBy(ORDER_SORT_COLUMNS)
   sortBy: string = 'createdAt';
 
@@ -729,4 +929,8 @@ export class ListOrderAuditQueryDto extends PaginationQueryDto {
 
   @SortOrder()
   sortOrder: 'asc' | 'desc' = 'asc';
+
+  // Keyset: the previous page's nextCursor, instead of page (AGENT.md §3.3)
+  @Cursor()
+  cursor?: string;
 }

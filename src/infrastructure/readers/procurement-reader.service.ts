@@ -1,11 +1,24 @@
-import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
+// The pg-reader pattern (P9): dates as YYYY-MM-DD text, instants as Dates
+import './pg-types';
 import { Prisma } from '@prisma/client';
+import { ERROR_CODES } from '../../common/constants/business.constants';
+
+/** A receipt line's receiving note and supplier (v_grn_line_suppliers, release 0.1.0 A10). receivedOn: YYYY-MM-DD. No rate. */
+export interface GrnLineSupplier {
+  grnLineId: string;
+  grnId: string;
+  grnNo: string;
+  supplierId: string;
+  supplierName: string;
+  receivedOn: string;
+}
 
 /**
- * Direct read-only access to choice_procurement_db (AGENT.md §3.5): the published contract view
- * v_item_last_cost, as the read-only role. Never the owner's tables, never writes.
+ * Direct read-only access to choice_procurement_db (AGENT.md §3.5): the published contract views v_item_last_cost,
+ * v_grn_line_suppliers and v_supplier_directory, as the read-only role. Never the owner's tables, never writes.
  */
 @Injectable()
 export class ProcurementReaderService implements OnModuleDestroy {
@@ -28,6 +41,44 @@ export class ProcurementReaderService implements OnModuleDestroy {
 
   async onModuleDestroy() {
     await this.pool.end();
+  }
+
+  /**
+   * The receiving note and supplier of each receipt line (v_grn_line_suppliers, release 0.1.0 A10), by grn_line_id through the
+   * GRN line's primary key. An outage is a clean 503: the claim prefill cannot guess a supplier.
+   */
+  async grnLineSuppliers(companyId: string, grnLineIds: string[]): Promise<GrnLineSupplier[]> {
+    if (grnLineIds.length === 0) return [];
+    const rows = await this.query(
+      `SELECT grn_line_id, grn_id, grn_no, supplier_id, supplier_name, received_on
+         FROM v_grn_line_suppliers WHERE grn_line_id = ANY($1::text[]) AND company_id = $2`,
+      [grnLineIds, companyId],
+    );
+    return rows.map((r) => ({
+      grnLineId: r.grn_line_id,
+      grnId: r.grn_id,
+      grnNo: r.grn_no,
+      supplierId: r.supplier_id,
+      supplierName: r.supplier_name,
+      // A DATE, read as YYYY-MM-DD text (the pg-reader pattern)
+      receivedOn: r.received_on,
+    }));
+  }
+
+  /** A supplier in this company's book (v_supplier_directory, by its key), or null when it is not there. Inactive ones are in it. */
+  async supplier(companyId: string, supplierId: string): Promise<{ name: string; active: boolean } | null> {
+    const rows = await this.query(`SELECT name, active FROM v_supplier_directory WHERE supplier_id = $1 AND company_id = $2`, [supplierId, companyId]);
+    return rows[0] ? { name: rows[0].name, active: rows[0].active } : null;
+  }
+
+  private async query(sql: string, params: unknown[]): Promise<any[]> {
+    try {
+      const { rows } = await this.pool.query(sql, params);
+      return rows;
+    } catch (err: any) {
+      this.logger.error(`choice_procurement_db read failed: ${err.message}`);
+      throw new ServiceUnavailableException({ error: ERROR_CODES.DOWNSTREAM_UNAVAILABLE, message: 'Procurement data is temporarily unavailable' });
+    }
   }
 
   /**

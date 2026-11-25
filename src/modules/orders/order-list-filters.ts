@@ -1,32 +1,21 @@
 import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ERROR_CODES } from '../../common/constants/business.constants';
-import { businessDayRange, toDbDate } from '../../common/utils/date.util';
+import { addDays, dayRange, daysBetween, toDbDate } from '../../common/utils/date.util';
 import { countOf } from '../../common/utils/plural.util';
-import { act } from './order-lifecycle.service';
 
 /**
  * GET /orders filters on who checked or delivered an order, and on late delivery (checkedBy, driverId, late). Only what this
- * service stores: the godown's verified and discrepancy events (the order's inventoryCheckerId and the audit entries they
- * write), the dispatch events (tripDriverId), the delivered event (deliveredByDriverId, deliveredAt) and the order's own
+ * service stores: the godown's verified and discrepancy events (order_checks), the dispatch events (tripDriverId), the delivered event (deliveredByDriverId, deliveredAt) and the order's own
  * wantedBy date.
  */
 
-/** The audit notes the godown's results write (OrderWorkflowService): a pick verified, or a discrepancy flagged. */
-export const CHECK_NOTE_PREFIXES = [act('VERIFIED', ''), act('DISCREPANCY_FLAGGED', '')];
-
 /**
- * Orders the person checked: they verified or flagged the pick at any time (the audit trail, as the dashboard counts a
- * godown person's picks), or they are the order's last checker (inventoryCheckerId, which a pick verified during a price
- * hold also sets).
+ * Orders the person checked: they verified or flagged the pick at any time (order_checks, written with every result the godown
+ * sends, a pick verified during a price hold included).
  */
 export function checkedByWhere(userId: string): Prisma.SalesOrderWhereInput {
-  return {
-    OR: [
-      { inventoryCheckerId: userId },
-      { auditLogs: { some: { actorId: userId, OR: CHECK_NOTE_PREFIXES.map((prefix) => ({ note: { startsWith: prefix } })) } } },
-    ],
-  };
+  return { checks: { some: { userId } } };
 }
 
 /**
@@ -42,13 +31,9 @@ export function driverWhere(userId: string): Prisma.SalesOrderWhereInput {
 /** Delivery days the late filter takes at once: the where clause has one branch per day. */
 export const LATE_MAX_DAYS = 366;
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 /** Each business date from `from` to `to`, both included; none when `from` is after `to`. */
 export function businessDaysBetween(from: string, to: string): string[] {
-  const days: string[] = [];
-  for (let t = toDbDate(from).getTime(); t <= toDbDate(to).getTime(); t += DAY_MS) days.push(new Date(t).toISOString().slice(0, 10));
-  return days;
+  return Array.from({ length: Math.max(0, daysBetween(from, to) + 1) }, (_, i) => addDays(from, i));
 }
 
 /**
@@ -78,8 +63,7 @@ export function deliveredLateWhere(late: boolean, from?: string, to?: string): P
   }
   return {
     OR: days.map((day): Prisma.SalesOrderWhereInput => {
-      const { start, end } = businessDayRange(day);
-      const deliveredAt = { gte: start, lt: end };
+      const deliveredAt = dayRange(day, day);
       const wantedBy = toDbDate(day);
       return late ? { deliveredAt, wantedBy: { lt: wantedBy } } : { deliveredAt, OR: [{ wantedBy: null }, { wantedBy: { gte: wantedBy } }] };
     }),

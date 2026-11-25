@@ -4,9 +4,29 @@
 -- Other services may read choice_order_db ONLY through the v_* views below,
 -- connecting as the read-only role `choice_order_reader`. Tables stay private.
 --
--- Apply after `prisma migrate deploy` (idempotent):
---   psql "$ORDERS_DATABASE_URL" -f prisma/sql/contract-views.sql
+-- Apply after `prisma migrate deploy` (idempotent), then write the business zone:
+--   npm run db:views   (this file, then scripts/set-business-zone.js)
+--
+-- Dates and times (P9, choice-doc plans/DATES-AND-TIME.md): every instant column (*_at, at) is timestamptz; every business
+-- date (*_date, date) is a DATE. A business date a document has is stored and read as such; "today" and any other instant's
+-- business date come from business_time_zone(), the deployment's BUSINESS_TIME_ZONE, never from a zone written here.
 -- =============================================================================
+
+-- The business zone (P9, plans/DATES-AND-TIME.md section 12.2). A stub that refuses until scripts/set-business-zone.js replaces
+-- it with one returning BUSINESS_TIME_ZONE; created only when missing, so applying this file again keeps the zone written. A
+-- function and not a database setting: ALTER DATABASE ... SET of a custom setting needs a superuser, which the migration role
+-- is not. The reader role is granted EXECUTE below, after it is created.
+DO $$
+BEGIN
+  IF to_regprocedure('business_time_zone()') IS NULL THEN
+    CREATE FUNCTION business_time_zone() RETURNS text LANGUAGE plpgsql STABLE AS $stub$
+    BEGIN
+      RAISE EXCEPTION 'The business time zone is not set in this database: run scripts/set-business-zone.js';
+    END
+    $stub$;
+  END IF;
+END
+$$;
 
 -- New columns are appended: CREATE OR REPLACE VIEW cannot reorder existing ones.
 
@@ -50,7 +70,11 @@ SELECT
   o."tripStopPriority"     AS trip_stop_priority,
   o."deliveredAt"          AS delivered_at,
   -- Set when the order was brought in from Tally: compliance-einvoice-service adopts its number without an IRN only then
-  o."tallyMasterId"        AS tally_master_id
+  o."tallyMasterId"        AS tally_master_id,
+  -- The raw enums, for a filter or an order: a text cast above cannot use an index (AGENT.md 3.5). Urgent sorts first
+  o.status                 AS status_key,
+  o.priority               AS priority_key,
+  o.channel                AS channel_key
 FROM sales_orders o;
 
 -- Order lines for the security gate load checklist and for compliance-einvoice-service (IRP payload)
@@ -83,7 +107,7 @@ SELECT
   o."invoiceNo"            AS invoice_no,
   o."companyId"            AS from_company_id,
   o."sisterCompany"        AS to_company_id,
-  (o."invoicedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+  o."invoiceDate"          AS invoice_date,
   o.subtotal               AS subtotal,
   o."cgstAmount"           AS cgst_amount,
   o."sgstAmount"           AS sgst_amount,
@@ -100,7 +124,8 @@ WHERE o."sisterCompany" IS NOT NULL
   -- Released goods only: a number minted during a release that failed must not reach the buyer's desk
   AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
--- Lines of those invoices; qty is what the godown verified, else what was requested
+-- Lines of those invoices; qty is what the godown verified, else what was requested. rate has up to 4 decimals; the amounts (appended)
+-- are the invoice's own, so the buyer's book takes them to the paisa
 CREATE OR REPLACE VIEW v_sister_invoice_lines AS
 SELECT
   i."orderId"       AS invoice_id,
@@ -112,7 +137,12 @@ SELECT
   i."hsnCode"       AS hsn_code,
   COALESCE(i."verifiedQty", i."requestedQty") AS qty,
   i."unitPrice"     AS rate,
-  i."gstRate"       AS gst_rate
+  i."gstRate"       AS gst_rate,
+  i."taxableAmount" AS taxable_amount,
+  i."cgstAmount"    AS cgst_amount,
+  i."sgstAmount"    AS sgst_amount,
+  i."igstAmount"    AS igst_amount,
+  i."lineTotal"     AS line_total
 FROM order_items i
 JOIN sales_orders o ON o.id = i."orderId"
 WHERE o."sisterCompany" IS NOT NULL
@@ -121,13 +151,13 @@ WHERE o."sisterCompany" IS NOT NULL
 
 -- Sales invoices for GST preparation in compliance-einvoice-service. Released or completed orders only: a number
 -- minted during a release that failed is not a supply. invoice_date is the Indian business date of the invoice; filter on
--- invoiced_at (timestamp(3) holding UTC, appended last) with the business day's UTC range, so [companyId, invoicedAt] serves it.
+-- invoiced_at (timestamptz, appended last) with the business day's UTC range, so [companyId, invoicedAt] serves it.
 CREATE OR REPLACE VIEW v_gst_sales_invoices AS
 SELECT
   o."companyId"            AS company_id,
   o.id                     AS order_id,
   o."invoiceNo"            AS invoice_no,
-  (o."invoicedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+  o."invoiceDate"          AS invoice_date,
   o."customerName"         AS buyer_name,
   o."customerGstin"        AS buyer_gstin,
   o."placeOfSupply"        AS state_code,
@@ -155,7 +185,7 @@ SELECT
   o."companyId"            AS company_id,
   o.id                     AS order_id,
   o."invoiceNo"            AS invoice_no,
-  (o."invoicedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+  o."invoiceDate"          AS invoice_date,
   o."customerGstin"        AS buyer_gstin,
   o."placeOfSupply"        AS state_code,
   o.channel::text          AS channel,
@@ -177,7 +207,7 @@ WHERE o."invoiceNo" IS NOT NULL
   AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
 -- A customer's invoices for the running ledger (consumed by customer-receivables-service). Released or completed orders
--- only, as above. invoiced_at is timestamp(3) holding UTC.
+-- only, as above. invoiced_at is timestamptz.
 CREATE OR REPLACE VIEW v_customer_invoices AS
 SELECT
   o."companyId"            AS company_id,
@@ -209,17 +239,33 @@ $$;
 -- Its own limits, whoever connects and by which path. Consumers reach PostgreSQL through PgBouncer in transaction
 -- mode, which passes no startup setting, so a reader cannot set statement_timeout when it connects. A consumer that
 -- needs longer sets its own limit inside a short transaction (set_config(..., true)); none can stay idle in one for long
-ALTER ROLE choice_order_reader SET statement_timeout = '2s';
-ALTER ROLE choice_order_reader SET idle_in_transaction_session_timeout = '60s';
+-- Set only when they are not already in place: ALTER ROLE needs the ADMIN option on the role, which the owner gets
+-- when it creates the role and CloudNativePG's role reconcile later revokes (operations/TROUBLESHOOTING.md, "permission
+-- denied to alter role"). Once set they stay, so a later release needs no right to alter the role.
+DO $$
+BEGIN
+  IF (SELECT rolconfig FROM pg_roles WHERE rolname = 'choice_order_reader')
+       @> ARRAY['statement_timeout=2s', 'idle_in_transaction_session_timeout=60s'] THEN
+    RETURN;
+  END IF;
+  IF NOT pg_has_role(current_user, 'choice_order_reader', 'MEMBER WITH ADMIN OPTION') THEN
+    RAISE EXCEPTION 'choice_order_reader needs its limits set, and % holds no ADMIN option on it', current_user
+      USING HINT = format('As the superuser: GRANT choice_order_reader TO %I WITH ADMIN OPTION, INHERIT FALSE, SET FALSE; then sync again.', current_user);
+  END IF;
+  ALTER ROLE choice_order_reader SET statement_timeout = '2s';
+  ALTER ROLE choice_order_reader SET idle_in_transaction_session_timeout = '60s';
+END
+$$;
 
 GRANT CONNECT ON DATABASE choice_order_db TO choice_order_reader;
 GRANT USAGE ON SCHEMA public TO choice_order_reader;
+GRANT EXECUTE ON FUNCTION business_time_zone() TO choice_order_reader;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM choice_order_reader;
 GRANT SELECT ON v_dispatch_orders, v_dispatch_order_lines, v_sister_invoices, v_sister_invoice_lines, v_gst_sales_invoices, v_gst_sales_lines, v_customer_invoices TO choice_order_reader;
 
 -- =============================================================================
 -- analytics-reporting-service: dashboard, reports and activity. Same reader role. No cost anywhere in this service.
--- invoiced_at, delivered_at, created_at and at are timestamp(3) holding UTC; invoice_date is the Indian business date.
+-- invoiced_at, delivered_at, created_at and at are timestamptz; invoice_date is the invoice's stored business date (SalesOrder.invoiceDate).
 -- =============================================================================
 
 -- Every order. `invoiced` is the demo's isInvoiced as GST preparation applies it: a number minted during a release that
@@ -231,7 +277,7 @@ SELECT
   o."orderNo"                AS order_no,
   o."invoiceNo"              AS invoice_no,
   o."invoicedAt"             AS invoiced_at,
-  (o."invoicedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+  o."invoiceDate"            AS invoice_date,
   (o."invoiceNo" IS NOT NULL AND o."invoicedAt" IS NOT NULL AND o.status::text <> 'CANCELLED'
     AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS invoiced,
   o."customerId"             AS customer_id,
@@ -259,7 +305,16 @@ SELECT
   o."wantedBy"               AS wanted_by,
   o."deliveryTripId"         AS delivery_trip_id,
   o."sisterCompany"          AS sister_company,
-  o."createdAt"              AS created_at
+  o."createdAt"              AS created_at,
+  -- Passed under the supervisor's allowance (release 0.1.0, S2, appended at the end): not an override (D-C6). The allowance
+  -- and the credit it covers up to, null and 0 otherwise
+  o."creditAllowanceId"      AS credit_allowance_id,
+  o."creditAllowanceAmount"  AS credit_allowance_amount,
+  -- Appended for the stage times (24 Nov 2026), timestamptz: the first SUBMITTED entry and the last VERIFIED entry of the trail, and the
+  -- first release's own instant (a counter sale's completion; delivery_required tells a trip's release from it). Null until then
+  o."submittedAt"            AS submitted_at,
+  o."verifiedAt"             AS verified_at,
+  o."releasedAt"             AS released_at
 FROM sales_orders o;
 
 -- Lines with what the reports filter on. requested_qty is what the line bills: the demo's HSN summary and margin use it.
@@ -316,7 +371,7 @@ SELECT
 FROM order_audit_logs l
 JOIN sales_orders o ON o.id = l."orderId";
 
--- Credit overrides decided, valued as the demo values them. decided_at is timestamp(3) holding UTC.
+-- Credit overrides decided, valued as the demo values them. decided_at is timestamptz.
 CREATE OR REPLACE VIEW v_analytics_credit_overrides AS
 SELECT
   c.id             AS override_id,
@@ -328,10 +383,34 @@ SELECT
 FROM credit_overrides c
 JOIN sales_orders o ON o.id = c."orderId";
 
-GRANT SELECT ON v_analytics_orders, v_analytics_order_lines, v_analytics_order_trail, v_analytics_credit_overrides TO choice_order_reader;
+-- The supervisor's credit allowance (release 0.1.0, S2): every use (USE) and same-day give-back (RETURN), so bills passed under
+-- an allowance are counted apart from the credit overrides (D-C6), which never include them: a pass decides no override.
+-- granting marks the use of the bill approved when the allowance was given, an approval v_analytics_credit_overrides already
+-- counts. business_date is the Indian business date of the use; at (timestamptz) is its latest change. No cost.
+CREATE OR REPLACE VIEW v_analytics_credit_allowance_uses AS
+SELECT
+  u.id               AS use_id,
+  a."companyId"      AS company_id,
+  u."allowanceId"    AS allowance_id,
+  a.kind::text       AS allowance_kind,
+  a."customerId"     AS customer_id,
+  a."customerName"   AS customer_name,
+  u."orderId"        AS order_id,
+  o."orderNo"        AS order_no,
+  u."businessDate"   AS business_date,
+  u.kind::text       AS kind,
+  u.amount           AS amount,
+  u."actorId"        AS actor_id,
+  u.at               AS at,
+  (u."orderId" = a."sourceOrderId" AND u."businessDate" = a."startDate") AS granting
+FROM credit_allowance_uses u
+JOIN credit_allowances a ON a.id = u."allowanceId"
+JOIN sales_orders o ON o.id = u."orderId";
+
+GRANT SELECT ON v_analytics_orders, v_analytics_order_lines, v_analytics_order_trail, v_analytics_credit_overrides, v_analytics_credit_allowance_uses TO choice_order_reader;
 
 -- Entries with no order: changes to the price rules (SETTINGS_CHANGED), in the activity views' common shape. Old and new
--- values of the rules only, never a cost. at is timestamp(3) holding UTC.
+-- values of the rules only, never a cost. at is timestamptz.
 CREATE OR REPLACE VIEW v_activity_order AS
 SELECT
   'order-settings:' || a.id AS entry_key,
@@ -351,7 +430,7 @@ GRANT SELECT ON v_activity_order TO choice_order_reader;
 
 -- Each invoice's lines, with what a credit note needs (consumed by customer-receivables-service). creditable: the customer has the
 -- invoice, so delivered or a counter sale. An order with no invoice, or a cancelled one, has no row. qty is what was invoiced: the
--- verified quantity if the godown changed it, the same as v_gst_sales_lines. invoiced_at is timestamp(3) holding UTC. No cost.
+-- verified quantity if the godown changed it, the same as v_gst_sales_lines. invoiced_at is timestamptz. No cost.
 CREATE OR REPLACE VIEW v_creditable_invoice_lines AS
 SELECT
   o."companyId"        AS company_id,
@@ -391,7 +470,7 @@ WHERE o."invoiceNo" IS NOT NULL
   AND o.status::text <> 'CANCELLED';
 
 -- One row per invoice of v_creditable_invoice_lines, for the credit-note invoice picker: it pages and counts invoices without a
--- DISTINCT over lines. Same rule and columns as the lines view's header part. invoiced_at is timestamp(3) holding UTC. No cost.
+-- DISTINCT over lines. Same rule and columns as the lines view's header part. invoiced_at is timestamptz. No cost.
 CREATE OR REPLACE VIEW v_creditable_invoices AS
 SELECT
   o."companyId"        AS company_id,
@@ -417,7 +496,7 @@ GRANT SELECT ON v_creditable_invoice_lines, v_creditable_invoices TO choice_orde
 
 -- =============================================================================
 -- tally-sync-service: sales vouchers (docs/architecture/tally-sync-contracts.md, section 1). Same reader role.
--- at is timestamp(3) holding UTC; invoice_date is the Indian business date. The sales key comes from compliance-einvoice-service
+-- at is timestamptz; invoice_date is the invoice's stored business date (SalesOrder.invoiceDate). The sales key comes from compliance-einvoice-service
 -- (v_tally_invoice_documents), never from the order's JSON. No cost.
 -- =============================================================================
 
@@ -430,7 +509,7 @@ SELECT
   o."orderNo"              AS order_no,
   o."invoiceNo"            AS doc_no,
   o."invoicedAt"           AS at,
-  (o."invoicedAt" AT TIME ZONE 'UTC' AT TIME ZONE 'Asia/Kolkata')::date AS invoice_date,
+  o."invoiceDate"          AS invoice_date,
   (o."invoiceNo" IS NOT NULL AND o."invoicedAt" IS NOT NULL
     AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS ready,
   (o.status::text = 'CANCELLED' OR o."cancelledAt" IS NOT NULL) AS cancelled,
@@ -459,7 +538,10 @@ SELECT
   -- The Tally voucher a brought-in sale came from (POST /orders/tally-bring-in): the scan links it as already SYNCED. Null otherwise
   o."tallyMasterId"        AS tally_master_id,
   -- Who brought it in (appended after tally_master_id): shown on the linked job's history. Null otherwise
-  o."tallyBroughtInBy"     AS tally_brought_in_by
+  o."tallyBroughtInBy"     AS tally_brought_in_by,
+  -- The stored due date of the part on account (release 0.1.0, S2, appended at the end): tally-sync sends due_date minus
+  -- invoice_date as BILLCREDITPERIOD and BASICDUEDATEOFPYMT. Null when nothing is on account
+  o."dueDate"              AS due_date
 FROM sales_orders o
 WHERE o."invoiceNo" IS NOT NULL;
 
@@ -499,3 +581,62 @@ FROM (VALUES ('CTL'), ('FS')) AS c(company_id)
 LEFT JOIN pricing_settings p ON p."companyId" = c.company_id;
 
 GRANT SELECT ON v_tally_sales, v_tally_sales_lines, v_tally_sales_ledgers TO choice_order_reader;
+
+-- =============================================================================
+-- Claim tags (release 0.1.0 A10, S3-BUILD-CONTRACT.md 7.1 and 7.6). Same reader role. No cost.
+-- =============================================================================
+
+-- One row per claim tag, for analytics' Possible claims, which reads it live: a whole-sale tag has a null order_item_id (and
+-- item); a line tag names its line. invoice_date is the invoice's business date (a DATE, copied onto the tag when it is tagged);
+-- tagged_at is the last tag or re-tag (timestamptz). claim_key (appended) is the tag's stable unique key, the line's id or
+-- "order:<order id>" for a whole-sale tag: the tiebreaker of the report's keyset. An untag deletes the tag, so it leaves the
+-- report at once. The report's reads stay on indexes of order_claims as the data grows:
+--   the page:    WHERE company_id = $1 AND invoice_date >= $2 AND invoice_date <= $3 [AND (invoice_date, claim_key) > or < ($4, $5)]
+--                ORDER BY invoice_date, claim_key (ASC or DESC) LIMIT n                     ("companyId", "invoiceDate", id)
+--                ... AND supplier_id = $6                            ("companyId", "supplierId", "invoiceDate", id)
+--                by brand, below                                     ("companyId", "brandId", "invoiceDate", id)
+--   tagged between: WHERE company_id = $1 AND tagged_at >= $2 AND tagged_at < $3 [AND (tagged_at, claim_key) > or < ($4, $5)]
+--                ORDER BY tagged_at, claim_key (ASC or DESC) LIMIT n                     ("companyId", "taggedAt", id)
+--                ... AND supplier_id = $6                            ("companyId", "supplierId", "taggedAt", id)
+--                by brand, below                                     ("companyId", "brandId", "taggedAt", id)
+--   supplier and brand: company_id = $1 AND supplier_id = $2 AND brand_id = b.id, one read per brand id, the same ranges and order
+--                ("companyId", "supplierId", "brandId", "invoiceDate" or "taggedAt", id)
+--   the totals:  SELECT COUNT(*), SUM(expected_amount) ... with the same filters, on the same indexes (by brand: brand_id = ANY($6))
+-- By brand (P6, M6): brand is the name when tagged, shown and never filtered by; brand_id, appended, is inventory's id. A brand is its
+-- own id and those merged into it (v_item_taxa: merged_into_id = $1), given as one array $6, each id once. The page is read once per id,
+-- bounded and ordered by the whole index key, and the first n of them all kept:
+--     SELECT p.* FROM unnest($6::text[]) AS b(id) CROSS JOIN LATERAL (
+--       SELECT ... FROM v_order_claims
+--        WHERE (company_id, brand_id, invoice_date) >= ($1, b.id, $2) AND (company_id, brand_id, invoice_date) <= ($1, b.id, $3)
+--              [AND (company_id, brand_id, invoice_date, claim_key) > ($1, b.id, $4, $5)]
+--        ORDER BY company_id, brand_id, invoice_date, claim_key LIMIT n) p
+--      ORDER BY p.invoice_date, p.claim_key LIMIT n
+--   (newest first: < and every column DESC; tagged between: tagged_at for invoice_date, its upper bound <). brand_id = ANY($6) with
+--   ORDER BY invoice_date, claim_key would be served by the company's own index, and walked through the other brands' tags.
+-- A page reads each row's order and line by primary key. Both joins are LEFT JOINs on unique keys (the order always exists:
+-- "orderId" is a NOT NULL foreign key), so PostgreSQL drops them from the totals, which then read order_claims alone.
+CREATE OR REPLACE VIEW v_order_claims AS
+SELECT
+  c."orderId"        AS order_id,
+  c."orderItemId"    AS order_item_id,
+  c."companyId"      AS company_id,
+  o."invoiceNo"      AS invoice_no,
+  c."invoiceDate"    AS invoice_date,
+  o."customerId"     AS customer_id,
+  o."customerName"   AS customer_name,
+  i."itemId"         AS item_id,
+  i."itemName"       AS item_name,
+  c.brand            AS brand,
+  c."supplierId"     AS supplier_id,
+  c."supplierName"   AS supplier_name,
+  c."expectedAmount" AS expected_amount,
+  c.note             AS note,
+  c."taggedBy"       AS tagged_by,
+  c."taggedAt"       AS tagged_at,
+  c.id               AS claim_key,
+  c."brandId"        AS brand_id
+FROM order_claims c
+LEFT JOIN sales_orders o ON o.id = c."orderId"
+LEFT JOIN order_items i ON i.id = c."orderItemId";
+
+GRANT SELECT ON v_order_claims TO choice_order_reader;

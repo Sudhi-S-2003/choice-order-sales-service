@@ -1,7 +1,7 @@
 import { applyDecorators, BadRequestException } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { ArrayMaxSize, IsArray, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
-import { businessDayRange } from '../utils/date.util';
+import { dayRange } from '../utils/date.util';
 
 /**
  * Building blocks for list endpoints (AGENT.md §3.9). Query values only ever reach the database as
@@ -103,17 +103,12 @@ export function searchAcross(term: string | undefined, columns: string[]) {
 }
 
 /**
- * Inclusive business-date range as a half-open instant range, so the whole of `to` is included.
+ * Inclusive business-date range as a half-open instant range in the business zone (date.util dayRange), so the whole of `to` is
+ * included; undefined when neither end is given, so a Prisma where leaves the column out.
  */
 export function dateRange(from?: string, to?: string): { gte?: Date; lt?: Date } | undefined {
   if (!from && !to) return undefined;
-  if (from && to && from > to) {
-    throw new BadRequestException({ error: 'INVALID_DATE_RANGE', message: 'from must be on or before to' });
-  }
-  return {
-    ...(from ? { gte: businessDayRange(from).start } : {}),
-    ...(to ? { lt: businessDayRange(to).end } : {}),
-  };
+  return dayRange(from, to);
 }
 
 /**

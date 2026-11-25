@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { OrderPriority, OrderStatus, PriceLevel, Prisma, SalesChannel } from '@prisma/client';
+import { OrderPriority, OrderStatus, Prisma, SalesChannel } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerCreditSnapshot, CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { InventoryReaderService } from '../../infrastructure/readers/inventory-reader.service';
 import { CHANNEL_LABEL, ERROR_CODES, seriesPrefixFor } from '../../common/constants/business.constants';
-import { businessDate, toDbDate } from '../../common/utils/date.util';
+import { BUSINESS_ZONE, businessDateOf, businessToday, isRealDate, parseBusinessDate, toDbDate } from '../../common/utils/date.util';
 import { lineAmounts, OrderTotals } from '../../common/utils/gst-calc.util';
+import { PRICE_DECIMALS } from '../../common/utils/customer-price.util';
 import { dec, formatInr, ZERO } from '../../common/utils/money.util';
 import { act, Actor, OrderLifecycleService } from './order-lifecycle.service';
 import { OrderPricingService, PricedLine } from './order-pricing.service';
@@ -18,8 +19,6 @@ import { OrderWithItems } from './order-view.mapper';
 import { TallyBringInDto } from './dto/order.dto';
 
 const TOLERANCE = new Prisma.Decimal('0.005');
-// 12:00 IST, the time an earlier day's voucher is dated at (contract: Dates)
-const NOON_IST = 'T06:30:00.000Z';
 
 /** Why a bring-in is refused, as details.reason. The message is the demo's plain words. */
 export const BRING_IN_REASONS = {
@@ -40,9 +39,13 @@ export function bringInRefused(message: string, reason: string, details: Record<
   return new ConflictException({ error: ERROR_CODES.BRING_IN_REFUSED, message, details: { reason, ...details } });
 }
 
-/** The demo's atOf: a voucher dated today takes the current time; an earlier day 12:00 IST on that day. */
-export function voucherInstant(voucherDate: string, now: Date = new Date()): Date {
-  return voucherDate === businessDate(now) ? now : new Date(`${voucherDate}${NOON_IST}`);
+/**
+ * The demo's atOf: a voucher dated today takes the current time; an earlier day, 12:00 on that day in the business zone (contract:
+ * Dates), worked out by Temporal so it stays midday on a day of 23 or 25 hours.
+ */
+export function voucherInstant(voucherDate: string, now: Date = new Date(), zone: string = BUSINESS_ZONE): Date {
+  if (voucherDate === businessDateOf(now, zone)) return now;
+  return new Date(Temporal.PlainDate.from(parseBusinessDate(voucherDate)).toZonedDateTime({ timeZone: zone, plainTime: '12:00' }).epochMilliseconds);
 }
 
 /** Wholly on account: no tender, no receipt, the whole total charged to the customer's ledger. */
@@ -75,7 +78,7 @@ interface Plan {
   seriesPrefix: string;
   stateCode: string;
   isInterState: boolean;
-  priceLevel: PriceLevel;
+  priceLevel: string;
   lines: PricedLine[];
   totals: OrderTotals;
   check: PriceCheck;
@@ -160,11 +163,11 @@ export class TallyBringInService {
   async check(companyId: string, dto: TallyBringInDto): Promise<Plan> {
     // A date that is not real (2026-12-99) is the caller's mistake, 400, before it is compared with today: compared first,
     // it answered 409 FUTURE_DATE (found 11 Nov 2026)
-    const at = voucherInstant(dto.tallyOrigin.voucherDate);
-    if (Number.isNaN(at.getTime()) || businessDate(at) !== dto.tallyOrigin.voucherDate) {
+    if (!isRealDate(dto.tallyOrigin.voucherDate)) {
       throw new BadRequestException({ error: 'INVALID_DATE', message: `voucherDate ${dto.tallyOrigin.voucherDate} is not a real date` });
     }
-    const today = businessDate();
+    const at = voucherInstant(dto.tallyOrigin.voucherDate);
+    const today = businessToday();
     if (dto.tallyOrigin.voucherDate > today) {
       throw bringInRefused(`Tally dates this sale ${dto.tallyOrigin.voucherDate}, after today. Correct the date in Tally first.`, BRING_IN_REASONS.FUTURE_DATE);
     }
@@ -208,7 +211,7 @@ export class TallyBringInService {
       const rate = dec(l.rate);
       const taxable = lineAmounts(qty, rate, item.gstRate, isInterState).taxableAmount;
       const value = l.value === undefined ? qty.times(rate) : dec(l.value).abs();
-      if (rate.decimalPlaces() > 2 || (l.value !== undefined && taxable.minus(value).abs().gt(TOLERANCE))) {
+      if (rate.decimalPlaces() > PRICE_DECIMALS || (l.value !== undefined && taxable.minus(value).abs().gt(TOLERANCE))) {
         throw bringInRefused(
           `${item.name}: Tally's value ${formatInr(value.toDecimalPlaces(2))} is not quantity × a rate the app can hold. Correct it in Tally first.`,
           BRING_IN_REASONS.RATE_NOT_HELD,
@@ -236,8 +239,8 @@ export class TallyBringInService {
   }
 
   /**
-   * A number is used when an order, a compliance document or a customer bill of this book carries it. invoiceNo is unique across
-   * every order, so an order in either book counts. The two cross-service reads fail closed (503).
+   * A number is used when an order, a compliance document or a customer bill of this book carries it. invoiceNo is unique per
+   * book (company), as each book has its own series and GSTIN. The two cross-service reads fail closed (503).
    */
   private async assertNumberFree(companyId: string, invoiceNo: string) {
     const used = (holder: string | null) =>
@@ -246,7 +249,7 @@ export class TallyBringInService {
         BRING_IN_REASONS.NUMBER_USED,
         { invoiceNo },
       );
-    const order = await this.prisma.salesOrder.findUnique({ where: { invoiceNo }, select: { orderNo: true } });
+    const order = await this.prisma.salesOrder.findUnique({ where: { companyId_invoiceNo: { companyId, invoiceNo } }, select: { orderNo: true } });
     if (order) throw used(order.orderNo);
     const doc = await this.settings.invoiceDocument(companyId, invoiceNo);
     if (doc) throw used(null);

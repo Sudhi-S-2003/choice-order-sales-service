@@ -1,0 +1,4112 @@
+{
+ "note": "Prices as resolved on 25 Nov 2026, before P6e. Never regenerated: the new code must give the same.",
+ "items": {
+  "full": {
+   "mrp": 150,
+   "prices": {
+    "INSTITUTIONAL": 100,
+    "CASH_AND_CARRY": 110.5,
+    "RETAIL": 120.25,
+    "LULU": 95.75
+   }
+  },
+  "retailOnly": {
+   "mrp": 150,
+   "prices": {
+    "RETAIL": 120.25
+   }
+  },
+  "noMrp": {
+   "mrp": 0,
+   "prices": {
+    "INSTITUTIONAL": 100,
+    "CASH_AND_CARRY": 110.5,
+    "RETAIL": 120.25,
+    "LULU": 95.75
+   }
+  }
+ },
+ "batchExpiry": "2099-01-01",
+ "cases": [
+  {
+   "name": "INSTITUTIONAL customer at INSTITUTIONAL, item full, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 4,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Institutional price ₹100.00 (+4%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at INSTITUTIONAL, item full, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at INSTITUTIONAL, item retailOnly, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at INSTITUTIONAL, item retailOnly, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at INSTITUTIONAL, item noMrp, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 4,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Institutional price ₹100.00 (+4%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at INSTITUTIONAL, item noMrp, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at CASH_AND_CARRY, item full, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at CASH_AND_CARRY, item full, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at CASH_AND_CARRY, item retailOnly, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at CASH_AND_CARRY, item retailOnly, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at CASH_AND_CARRY, item noMrp, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at CASH_AND_CARRY, item noMrp, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at RETAIL, item full, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "RETAIL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 120.25,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -13.51,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 13.51% below the list price ₹120.25 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Retail price ₹120.25 (-13.51%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at RETAIL, item full, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "RETAIL",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at RETAIL, item retailOnly, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "RETAIL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 120.25,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -13.51,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 13.51% below the list price ₹120.25 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Retail price ₹120.25 (-13.51%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at RETAIL, item retailOnly, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "RETAIL",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at RETAIL, item noMrp, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "RETAIL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 120.25,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -13.51,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 13.51% below the list price ₹120.25 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Retail price ₹120.25 (-13.51%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at RETAIL, item noMrp, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "RETAIL",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at LULU, item full, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "LULU",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at LULU, item full, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "LULU",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at LULU, item retailOnly, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "LULU",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at LULU, item retailOnly, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "LULU",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at LULU, item noMrp, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "LULU",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at LULU, item noMrp, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "LULU",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at MRP, item full, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "MRP",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 150,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -30.67,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 30.67% below the list price ₹150.00 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the MRP price ₹150.00 (-30.67%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at MRP, item full, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "MRP",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at MRP, item retailOnly, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "MRP",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 150,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -30.67,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 30.67% below the list price ₹150.00 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the MRP price ₹150.00 (-30.67%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at MRP, item retailOnly, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "MRP",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at MRP, item noMrp, own price null",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "MRP",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "INSTITUTIONAL customer at MRP, item noMrp, own price 88.4",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "MRP",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at INSTITUTIONAL, item full, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at INSTITUTIONAL, item full, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at INSTITUTIONAL, item retailOnly, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at INSTITUTIONAL, item retailOnly, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at INSTITUTIONAL, item noMrp, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at INSTITUTIONAL, item noMrp, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at CASH_AND_CARRY, item full, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at CASH_AND_CARRY, item full, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at CASH_AND_CARRY, item retailOnly, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at CASH_AND_CARRY, item retailOnly, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at CASH_AND_CARRY, item noMrp, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at CASH_AND_CARRY, item noMrp, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at RETAIL, item full, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "RETAIL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at RETAIL, item full, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "RETAIL",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at RETAIL, item retailOnly, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "RETAIL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at RETAIL, item retailOnly, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "RETAIL",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at RETAIL, item noMrp, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "RETAIL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at RETAIL, item noMrp, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "RETAIL",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at LULU, item full, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "LULU",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at LULU, item full, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "LULU",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at LULU, item retailOnly, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "LULU",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at LULU, item retailOnly, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "LULU",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at LULU, item noMrp, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "LULU",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at LULU, item noMrp, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "LULU",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at MRP, item full, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "MRP",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at MRP, item full, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "MRP",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at MRP, item retailOnly, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "MRP",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at MRP, item retailOnly, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "MRP",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at MRP, item noMrp, own price null",
+   "channel": "RETAIL",
+   "customerLevel": "MRP",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "RETAIL customer at MRP, item noMrp, own price 88.4",
+   "channel": "RETAIL",
+   "customerLevel": "MRP",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at INSTITUTIONAL, item full, own price null",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at INSTITUTIONAL, item full, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at INSTITUTIONAL, item retailOnly, own price null",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at INSTITUTIONAL, item retailOnly, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at INSTITUTIONAL, item noMrp, own price null",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at INSTITUTIONAL, item noMrp, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at CASH_AND_CARRY, item full, own price null",
+   "channel": "LULU",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at CASH_AND_CARRY, item full, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at CASH_AND_CARRY, item retailOnly, own price null",
+   "channel": "LULU",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at CASH_AND_CARRY, item retailOnly, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at CASH_AND_CARRY, item noMrp, own price null",
+   "channel": "LULU",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at CASH_AND_CARRY, item noMrp, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "CASH_AND_CARRY",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at RETAIL, item full, own price null",
+   "channel": "LULU",
+   "customerLevel": "RETAIL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at RETAIL, item full, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "RETAIL",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at RETAIL, item retailOnly, own price null",
+   "channel": "LULU",
+   "customerLevel": "RETAIL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at RETAIL, item retailOnly, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "RETAIL",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at RETAIL, item noMrp, own price null",
+   "channel": "LULU",
+   "customerLevel": "RETAIL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at RETAIL, item noMrp, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "RETAIL",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at LULU, item full, own price null",
+   "channel": "LULU",
+   "customerLevel": "LULU",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at LULU, item full, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "LULU",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at LULU, item retailOnly, own price null",
+   "channel": "LULU",
+   "customerLevel": "LULU",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at LULU, item retailOnly, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "LULU",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at LULU, item noMrp, own price null",
+   "channel": "LULU",
+   "customerLevel": "LULU",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at LULU, item noMrp, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "LULU",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at MRP, item full, own price null",
+   "channel": "LULU",
+   "customerLevel": "MRP",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at MRP, item full, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "MRP",
+   "item": "full",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at MRP, item retailOnly, own price null",
+   "channel": "LULU",
+   "customerLevel": "MRP",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at MRP, item retailOnly, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "MRP",
+   "item": "retailOnly",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at MRP, item noMrp, own price null",
+   "channel": "LULU",
+   "customerLevel": "MRP",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "LULU customer at MRP, item noMrp, own price 88.4",
+   "channel": "LULU",
+   "customerLevel": "MRP",
+   "item": "noMrp",
+   "customerPrice": 88.4,
+   "rate": 104,
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 88.4,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 17.65,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the customer price ₹88.40 (+17.65%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level INSTITUTIONAL typed on the order, item full",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "INSTITUTIONAL",
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 4,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Institutional price ₹100.00 (+4%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level INSTITUTIONAL typed on the order, item retailOnly",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "INSTITUTIONAL",
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level INSTITUTIONAL typed on the order, item noMrp",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "INSTITUTIONAL",
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 104,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 4,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Institutional price ₹100.00 (+4%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level CASH_AND_CARRY typed on the order, item full",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "CASH_AND_CARRY",
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level CASH_AND_CARRY typed on the order, item retailOnly",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "CASH_AND_CARRY",
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level CASH_AND_CARRY typed on the order, item noMrp",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "CASH_AND_CARRY",
+   "expected": {
+    "level": "CASH_AND_CARRY",
+    "line": {
+     "rate": 104,
+     "listPrice": 110.5,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -5.88,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 5.88% below the list price ₹110.50 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Cash & Carry price ₹110.50 (-5.88%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level RETAIL typed on the order, item full",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "RETAIL",
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 120.25,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -13.51,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 13.51% below the list price ₹120.25 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Retail price ₹120.25 (-13.51%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level RETAIL typed on the order, item retailOnly",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "RETAIL",
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 120.25,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -13.51,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 13.51% below the list price ₹120.25 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Retail price ₹120.25 (-13.51%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level RETAIL typed on the order, item noMrp",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "RETAIL",
+   "expected": {
+    "level": "RETAIL",
+    "line": {
+     "rate": 104,
+     "listPrice": 120.25,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -13.51,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 13.51% below the list price ₹120.25 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Retail price ₹120.25 (-13.51%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level LULU typed on the order, item full",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "LULU",
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level LULU typed on the order, item retailOnly",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "LULU",
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level LULU typed on the order, item noMrp",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "LULU",
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 104,
+     "listPrice": 95.75,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 8.62,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": true,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the Lulu (S) price ₹95.75 (+8.62%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level MRP typed on the order, item full",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "MRP",
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 150,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -30.67,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 30.67% below the list price ₹150.00 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the MRP price ₹150.00 (-30.67%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level MRP typed on the order, item retailOnly",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "retailOnly",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "MRP",
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": 150,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -30.67,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹104.00 is 30.67% below the list price ₹150.00 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 instead of the MRP price ₹150.00 (-30.67%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "level MRP typed on the order, item noMrp",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "noMrp",
+   "customerPrice": null,
+   "rate": 104,
+   "orderLevel": "MRP",
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 104,
+     "listPrice": null,
+     "source": "NONE",
+     "customer": null,
+     "deviationPct": null,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 32.69
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹104.00 typed (no list price) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "rate 100 at INSTITUTIONAL",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 100,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 100,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 0,
+     "needsReason": false,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 30
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": []
+   }
+  },
+  {
+   "name": "rate 99.5 at INSTITUTIONAL",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 99.5,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 99.5,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -0.5,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 29.65
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹99.50 instead of the Institutional price ₹100.00 (-0.5%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "rate 94 at INSTITUTIONAL",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 94,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 94,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -6,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": 25.53
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹94.00 is 6% below the list price ₹100.00 (more than 5%)"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹94.00 instead of the Institutional price ₹100.00 (-6%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "rate 60 at INSTITUTIONAL",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 60,
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 60,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": -40,
+     "needsReason": true,
+     "reasonMissing": false,
+     "cutHold": true,
+     "above": false,
+     "belowCost": true,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 70,
+     "marginPct": -16.67
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹60.00 is 40% below the list price ₹100.00 (more than 5%)",
+     "Sunflower Oil 1L: ₹60.00 is below cost"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": [
+     "Sunflower Oil 1L: ₹60.00 instead of the Institutional price ₹100.00 (-40%) — Bulk quantity"
+    ]
+   }
+  },
+  {
+   "name": "batches, the first taken",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 100,
+   "batches": [
+    {
+     "batchId": "b1",
+     "batchNumber": "B-1",
+     "qtyFree": 10,
+     "costRate": 80
+    },
+    {
+     "batchId": "b2",
+     "batchNumber": "B-2",
+     "qtyFree": 10,
+     "costRate": 102
+    }
+   ],
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 100,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 0,
+     "needsReason": false,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 80,
+     "marginPct": 20
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": []
+   }
+  },
+  {
+   "name": "a chosen dear batch",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 100,
+   "batches": [
+    {
+     "batchId": "b1",
+     "batchNumber": "B-1",
+     "qtyFree": 10,
+     "costRate": 80
+    },
+    {
+     "batchId": "b2",
+     "batchNumber": "B-2",
+     "qtyFree": 10,
+     "costRate": 102
+    }
+   ],
+   "chosen": "b2",
+   "expected": {
+    "level": "INSTITUTIONAL",
+    "line": {
+     "rate": 100,
+     "listPrice": 100,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 0,
+     "needsReason": false,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": true,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 102,
+     "marginPct": -2
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹100.00 is below cost"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": []
+   }
+  },
+  {
+   "name": "a chosen dear batch, a customer price, LULU",
+   "channel": "LULU",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": 95.75,
+   "rate": 95.75,
+   "batches": [
+    {
+     "batchId": "b1",
+     "batchNumber": "B-1",
+     "qtyFree": 10,
+     "costRate": 80
+    },
+    {
+     "batchId": "b2",
+     "batchNumber": "B-2",
+     "qtyFree": 10,
+     "costRate": 102
+    }
+   ],
+   "chosen": "b2",
+   "expected": {
+    "level": "LULU",
+    "line": {
+     "rate": 95.75,
+     "listPrice": 95.75,
+     "source": "CUSTOMER",
+     "customer": {
+      "source": "SAMPLES",
+      "sampleCount": 3,
+      "lastDate": "2026-10-01",
+      "levelLabel": "S"
+     },
+     "deviationPct": 0,
+     "needsReason": false,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": true,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 102,
+     "marginPct": -6.53
+    },
+    "holdReasons": [
+     "Sunflower Oil 1L: ₹95.75 is below cost"
+    ],
+    "warnings": [],
+    "missing": [],
+    "audit": []
+   }
+  },
+  {
+   "name": "MRP on the order with batches",
+   "channel": "INSTITUTIONAL",
+   "customerLevel": "INSTITUTIONAL",
+   "item": "full",
+   "customerPrice": null,
+   "rate": 150,
+   "batches": [
+    {
+     "batchId": "b1",
+     "batchNumber": "B-1",
+     "qtyFree": 10,
+     "costRate": 80
+    },
+    {
+     "batchId": "b2",
+     "batchNumber": "B-2",
+     "qtyFree": 10,
+     "costRate": 102
+    }
+   ],
+   "orderLevel": "MRP",
+   "expected": {
+    "level": "MRP",
+    "line": {
+     "rate": 150,
+     "listPrice": 150,
+     "source": "LEVEL",
+     "customer": null,
+     "deviationPct": 0,
+     "needsReason": false,
+     "reasonMissing": false,
+     "cutHold": false,
+     "above": false,
+     "belowCost": false,
+     "belowMinMargin": false,
+     "shortShelf": false,
+     "cost": 80,
+     "marginPct": 46.67
+    },
+    "holdReasons": [],
+    "warnings": [],
+    "missing": [],
+    "audit": []
+   }
+  }
+ ]
+}

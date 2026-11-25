@@ -4,13 +4,14 @@ import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ERROR_CODES, KAFKA_EVENTS } from '../../common/constants/business.constants';
 import { toNumber, ZERO } from '../../common/utils/money.util';
-import { assertCustomerInBook, channelPriceLevel } from './channel-policy';
+import { assertCustomerActive, assertCustomerInBook, channelPriceLevel } from './channel-policy';
 import { CreditDecisionDto, PricePreviewDto, UpdatePricingSettingsDto } from './dto/order.dto';
 import { act, Actor, OrderLifecycleService } from './order-lifecycle.service';
 import { OrderPricingService, PricingSettingsView } from './order-pricing.service';
-import { OrderWithItems, toOrderView } from './order-view.mapper';
+import { CLEAR_DISCREPANCY, OrderWithItems, toOrderView } from './order-view.mapper';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { CreditDecision, OrdersService } from './orders.service';
+import { CreditAllowanceService } from './credit-allowance.service';
 import {
   approvalFor,
   forViewer,
@@ -38,16 +39,22 @@ export class OrderPriceHoldService {
     private readonly customerReader: CustomerReaderService,
     private readonly orders: OrdersService,
     private readonly settings: ComplianceSettingsReaderService,
+    private readonly allowances: CreditAllowanceService,
   ) {}
 
   async preview(companyId: string, dto: PricePreviewDto, canSeeCost: boolean) {
     const customer = await this.customerReader.getCreditSnapshot(dto.customerId);
     assertCustomerInBook(customer, companyId);
+    // A deactivated customer (M3) is previewed only while it is already on the order being edited
+    if (!customer.active && !(await this.isOnOrder(companyId, dto))) assertCustomerActive(customer);
+    await this.pricing.assertLevel(companyId, dto.priceLevel);
     const discount = resolveDiscount(NO_DISCOUNT, dto);
     const { companyStateCode } = await this.settings.getSettings(companyId);
     const check = await this.pricing.check(companyId, dto.customerId, {
       priceLevel: dto.priceLevel ?? channelPriceLevel(customer, dto.channel ?? customer.channel),
       isInterState: (customer.stateCode || companyStateCode) !== companyStateCode,
+      // A short or expired batch choice shows before the order is sent (A7)
+      minShelfLifeDays: customer.minShelfLifeDays,
       items: dto.items,
       extraCharges: dto.extraCharges ?? 0,
       discountAmount: discount.amount,
@@ -55,6 +62,13 @@ export class OrderPriceHoldService {
       discountNote: discount.note,
     });
     return priceCheckView(forViewer(check, canSeeCost));
+  }
+
+  /** The order named in the preview is in this book and already has this customer. */
+  private async isOnOrder(companyId: string, dto: PricePreviewDto): Promise<boolean> {
+    if (!dto.orderId) return false;
+    const order = await this.prisma.salesOrder.findFirst({ where: { id: dto.orderId, companyId }, select: { customerId: true } });
+    return order?.customerId === dto.customerId;
   }
 
   // The route needs pricing:cost_view, so this view carries the cost
@@ -79,18 +93,22 @@ export class OrderPriceHoldService {
 
     // Reads before the transaction
     const check = await this.pricing.checkSavedOrder(order);
-    const credit = await this.creditAfterApproval(order);
-    const next = credit.hold ? OrderStatus.CREDIT_HOLD : statusAfterHold(order);
+    const decided = await this.creditAfterApproval(order);
     const approval = approvalFor(check, actor.id, note);
     const approvedReasons = order.priceHoldReasons.join('; ');
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { updated, credit } = await this.prisma.$transaction(async (tx) => {
+      // The supervisor's allowance is used here, with the status change; a use that finds too little leaves the credit hold
+      const { credit, claim } = await this.orders.passUnderAllowance(tx, decided, order, order);
+      const next = credit.hold ? OrderStatus.CREDIT_HOLD : statusAfterHold(order);
       await this.lifecycle.audit(tx, order.id, order.status, order.status, actor, act('PRICE_APPROVED', `${approvedReasons} — approved: ${note}`));
       await this.lifecycle.transition(tx, order, next, actor, this.orders.submittedAfterPriceNote(credit, next), {
         priceApproval: approval as unknown as Prisma.InputJsonObject,
         creditStatus: credit.creditStatus,
         creditReasons: credit.reasons,
+        ...this.orders.allowanceData(claim, order),
       });
+      if (claim) await this.allowances.record(tx, claim, order, next, actor);
       if (credit.hold) {
         await this.orders.openCreditOverride(tx, order, actor, credit.reasons, order.creditRequestNote);
       }
@@ -104,7 +122,7 @@ export class OrderPriceHoldService {
         status: row.status,
       });
       await this.orders.publishRouting(tx, row, credit.reasons);
-      return row;
+      return { updated: row, credit };
     });
 
     return { ...toOrderView(updated), creditCheck: credit.check, message: `Prices approved; order is ${updated.status}.` };
@@ -136,11 +154,11 @@ export class OrderPriceHoldService {
           loaded: false,
           verifiedQty: null,
           batchId: null,
-          isDiscrepancy: false,
-          discrepancyReason: null,
-          discrepancyNotes: null,
+          ...CLEAR_DISCREPANCY,
         },
       });
+      // What it counted on the supervisor's allowance today comes back; an earlier day's stays counted, as an approval stays
+      if (order.creditAllowanceId) await this.allowances.returnFor(tx, order, OrderStatus.DRAFT, actor);
       const row = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
 
       await this.lifecycle.publish(tx, KAFKA_EVENTS.ORDER_PRICE_REJECTED, row.id, {

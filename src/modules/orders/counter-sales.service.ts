@@ -6,12 +6,14 @@ import { ComplianceClient, GeneratedDocuments } from '../../infrastructure/clien
 import { CustomerCreditSnapshot, CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
-import { OrderPricingService } from './order-pricing.service';
-import { assertCustomerInBook, channelAuditNote, channelPriceLevel, resolveOrderChannel } from './channel-policy';
-import { assessCredit } from './credit-policy';
+import { OrderPricingService, PricedLine } from './order-pricing.service';
+import { countOf } from '../../common/utils/plural.util';
+import { assertCustomerActive, assertCustomerInBook, channelAuditNote, channelPriceLevel, resolveOrderChannel } from './channel-policy';
+import { allowanceMayPass, assessCredit, CreditCoverage, coveredAmount, isCovered, NO_COVERAGE } from './credit-policy';
 import { OrdersService } from './orders.service';
+import { CreditAllowanceService } from './credit-allowance.service';
 import { CounterSaleDto, CounterPaymentDto, ListOrderReceiptsQueryDto } from './dto/order.dto';
-import { pageOrCursor } from '../../common/dto/keyset-list';
+import { boundedList } from '../../common/dto/bounded-list';
 import { dateRange, searchAcross } from '../../common/dto/list-query';
 import {
   COUNTER_COMPLETABLE_STATUSES,
@@ -20,12 +22,15 @@ import {
   seriesPrefixFor,
 } from '../../common/constants/business.constants';
 import { dec, formatInr, toNumber, ZERO } from '../../common/utils/money.util';
-import { businessDate, toDbDate } from '../../common/utils/date.util';
+import { businessDateOf, businessToday, formatBusinessDate, fromDbDate, toDbDate } from '../../common/utils/date.util';
+import { invoiceDueDate } from '../../common/utils/due-date.util';
 import { eventItems, OrderWithItems, toOrderView } from './order-view.mapper';
-import { NO_DISCOUNT, resolveDiscount } from './price-check';
+import { approvalCovers, NO_DISCOUNT, PriceApproval, PriceCheck, resolveDiscount } from './price-check';
 
 const TOLERANCE = new Prisma.Decimal('0.005');
-const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Opens the sale of a saved draft in its trail; its time dates the invoice on every attempt (the draft's own date can be days old)
+const SALE_STARTED = act('DRAFT_SAVED', 'Counter sale started');
 
 export interface StoredTender {
   mode: string;
@@ -44,6 +49,9 @@ export interface SettledPayment {
   paymentReference: string | null;
   // What customer-receivables records: cash at the tendered value so it can compute change
   receiptComponents: TenderComponent[];
+  // The on-account part blocked but within what the supervisor's allowance had left when checked: `amount` is the part above
+  // what was already approved (`covered`), taken from the allowance when the sale completes (complete)
+  allowance?: { amount: Prisma.Decimal; covered: Prisma.Decimal } | null;
 }
 
 /**
@@ -63,32 +71,49 @@ export class CounterSalesService {
     private readonly pricing: OrderPricingService,
     private readonly orders: OrdersService,
     private readonly settings: ComplianceSettingsReaderService,
+    private readonly allowances: CreditAllowanceService,
   ) {}
 
   /**
    * Counter sale: bypasses the picking queue, takes the RCT receipt, then the invoice from compliance, and
    * emits counter_completed so the godown deducts stock immediately. The receipt comes first: a refused receipt
-   * deletes the draft, which must happen before a statutory number exists for it.
+   * deletes the provisional order, which must happen before a statutory number exists for it.
+   * With `orderId` a saved draft becomes the sale: what is sent is checked and written as for a new sale, and the draft keeps its
+   * number, its document link, its owner and its approvals. A refused receipt puts the draft back exactly as it was.
    */
   async counterSale(actor: Actor, token: string, companyId: string, dto: CounterSaleDto) {
     const input = dto.order;
+    const saved = input.orderId ? await this.orders.findOrThrow(companyId, input.orderId) : null;
+    if (saved) this.orders.assertFreeDraft(saved, 'sell');
     const customer = await this.customerReader.getCreditSnapshot(input.customerId);
     assertCustomerInBook(customer, companyId);
+    // A draft kept for its own customer is an order already placed, as when it is edited
+    const ownCustomer = saved?.customerId === input.customerId;
+    if (!ownCustomer) assertCustomerActive(customer);
     const channel = resolveOrderChannel(customer, input.channel, input.channelReason);
     const seriesPrefix = seriesPrefixFor(companyId, channel.channel);
     const { companyStateCode } = await this.settings.getSettings(companyId);
     const stateCode = customer.stateCode || companyStateCode;
     const isInterState = stateCode !== companyStateCode;
 
+    await this.pricing.assertLevel(companyId, input.priceLevel, saved?.priceLevel);
     const priceLevel = input.priceLevel ?? channelPriceLevel(customer, channel.channel);
-    const discount = resolveDiscount(NO_DISCOUNT, input);
-    const { lines, totals, check } = await this.pricing.priceOrder(
-      { companyId, customerId: input.customerId, priceLevel, isInterState, discount },
+    // The whole form, as a draft saved again: no discount on it means none
+    const discount = saved
+      ? resolveDiscount(
+          { amount: saved.discountAmount, reason: saved.discountReason, note: saved.discountNote },
+          { discountAmount: input.discountAmount ?? 0, discountReason: input.discountReason, discountNote: input.discountNote },
+        )
+      : resolveDiscount(NO_DISCOUNT, input);
+    const { lines, totals, check, shelfShort } = await this.pricing.priceOrder(
+      // A draft returned by a refused reservation may still hold stock: it counts as free again for this order
+      { companyId, customerId: input.customerId, priceLevel, isInterState, discount, minShelfLifeDays: customer.minShelfLifeDays, orderId: saved?.id },
       input.items,
     );
-    this.orders.assertPriceReasons(check);
-    // An instant sale cannot wait for the supervisor
-    if (check.needsApproval) {
+    this.assertShelfLife(customer, lines, check, shelfShort);
+    this.orders.assertPriceReasons(check, saved?.orderNo);
+    // An instant sale cannot wait for the supervisor. What was approved on the draft, for its customer, still counts
+    if (!approvalCovers(saved && ownCustomer ? (saved.priceApproval as PriceApproval | null) : null, check)) {
       throw new ConflictException({
         error: ERROR_CODES.PRICE_APPROVAL_NEEDED,
         message: `This sale needs the supervisor's price approval (${check.holdReasons.join('; ')}). Submit it as a counter pickup instead; it is billed at the counter once approved.`,
@@ -96,49 +121,72 @@ export class CounterSalesService {
       });
     }
     await this.pricing.assertStock(lines.map((l) => ({ ...l, qty: l.requestedQty })));
-    const payment = await this.settlePayment(totals.grandTotal, dto.payment, customer, { creditOverrideApproved: false, creditApprovedAmount: null });
+    const payment = await this.settlePayment(totals.grandTotal, dto.payment, customer, saved && ownCustomer ? saved : NO_COVERAGE);
 
-    const draft = await this.prisma.$transaction(async (tx) => {
-      const orderNo = await this.lifecycle.nextOrderNo(tx, companyId);
-      const created = await tx.salesOrder.create({
-        data: {
-          companyId,
-          orderNo,
-          channel: channel.channel,
-          channelReason: channel.reason,
-          seriesPrefix,
-          sisterCompany: customer.sisterCompany,
-          customerId: input.customerId,
-          customerName: customer.name,
-          customerGstin: customer.gstin,
-          billingAgentId: actor.id,
-          billingOwnerId: actor.id,
-          priceLevel,
-          status: OrderStatus.DRAFT,
-          priority: input.priority,
-          wantedBy: toDbDate(businessDate()),
-          // Marks a counter sale in flight: POST /orders/:id/counter-complete may finish it after a timeout
-          paymentComponents: payment.components as unknown as Prisma.InputJsonArray,
-          deliveryRequired: false,
-          placeOfSupply: stateCode,
-          isInterState,
-          ...this.orders.totalsData(totals),
-          discountReason: discount.reason,
-          discountNote: discount.note,
-          paymentMode: 'CASH',
-          creditReasons: [],
-          items: { create: lines.map((l) => this.orders.itemData(l, true)) },
-        },
-        include: { items: true },
-      });
-      if (discount.change) {
-        await this.lifecycle.audit(tx, created.id, OrderStatus.DRAFT, OrderStatus.DRAFT, actor, act('DISCOUNT_SET', `${orderNo}: ${discount.change}`));
+    const header = {
+      channel: channel.channel,
+      channelReason: channel.reason,
+      seriesPrefix,
+      sisterCompany: customer.sisterCompany,
+      customerId: input.customerId,
+      customerName: customer.name,
+      customerGstin: customer.gstin,
+      priceLevel,
+      priority: input.priority,
+      wantedBy: toDbDate(businessToday()),
+      // Marks a counter sale in flight: POST /orders/:id/counter-complete may finish it after a timeout
+      paymentComponents: payment.components as unknown as Prisma.InputJsonArray,
+      deliveryRequired: false,
+      placeOfSupply: stateCode,
+      isInterState,
+      ...this.orders.totalsData(totals),
+      discountReason: discount.reason,
+      discountNote: discount.note,
+      paymentMode: 'CASH',
+      creditReasons: [],
+      minShelfLifeDays: customer.minShelfLifeDays,
+    };
+    const { draft, issuedAt } = await this.prisma.$transaction(async (tx) => {
+      const none = OrderStatus.DRAFT;
+      let order: OrderWithItems;
+      let startedAt: Date | null = null;
+      if (saved) {
+        // One wins: another sale of this draft, or an edit since it was read, refuses this one
+        await this.orders.lockFreeDraft(tx, saved, saved.updatedAt);
+        await tx.orderItem.deleteMany({ where: { orderId: saved.id } });
+        await tx.orderItem.createMany({ data: lines.map((l) => ({ orderId: saved.id, ...this.orders.itemData(l, true) })) });
+        order = await tx.salesOrder.update({
+          where: { id: saved.id },
+          data: {
+            ...header,
+            priceHoldReasons: [],
+            discrepancyNote: null,
+            discrepancyFlaggedAt: null,
+            // What was approved for one customer covers nothing for another
+            ...(ownCustomer ? {} : { creditOverrideApproved: false, creditApprovedAmount: null, creditAllowanceId: null, creditAllowanceAmount: ZERO }),
+          },
+          include: { items: true },
+        });
+        startedAt = (await this.lifecycle.audit(tx, order.id, none, none, actor, SALE_STARTED)).timestamp;
+      } else {
+        order = await tx.salesOrder.create({
+          data: {
+            companyId,
+            orderNo: await this.lifecycle.nextOrderNo(tx, companyId),
+            billingAgentId: actor.id,
+            billingOwnerId: actor.id,
+            status: none,
+            ...header,
+            items: { create: lines.map((l) => this.orders.itemData(l, true)) },
+          },
+          include: { items: true },
+        });
       }
-      if (channel.reason) {
-        await this.lifecycle.audit(tx, created.id, OrderStatus.DRAFT, OrderStatus.DRAFT, actor, channelAuditNote(customer, channel, seriesPrefix, orderNo));
-      }
-      await this.orders.auditRateOverrides(tx, created, OrderStatus.DRAFT, check, priceLevel, actor, true);
-      return created;
+      if (discount.change) await this.lifecycle.audit(tx, order.id, none, none, actor, act('DISCOUNT_SET', `${order.orderNo}: ${discount.change}`));
+      const channelKept = saved && saved.channel === channel.channel && saved.channelReason === channel.reason;
+      if (channel.reason && !channelKept) await this.lifecycle.audit(tx, order.id, none, none, actor, channelAuditNote(customer, channel, seriesPrefix, order.orderNo));
+      await this.orders.auditRateOverrides(tx, order, none, check, priceLevel, actor, true);
+      return { draft: order, issuedAt: startedAt ?? order.createdAt };
     });
 
     let receipt: { id: string; receiptNo: string } | null;
@@ -153,16 +201,15 @@ export class CounterSalesService {
           details: { orderId: draft.id, orderNo: draft.orderNo },
         });
       }
-      // No receipt means no sale: drop the provisional draft so nothing half-done remains
-      await this.prisma.salesOrder.delete({ where: { id: draft.id } }).catch((e) =>
-        this.logger.error(`Failed to roll back counter draft ${draft.orderNo}: ${e.message}`),
-      );
+      // No receipt means no sale: put the saved draft back, or drop the provisional one, so nothing half-done remains
+      const undo: Promise<unknown> = saved ? this.restoreDraft(saved, actor) : this.prisma.salesOrder.delete({ where: { id: draft.id } });
+      await undo.catch((e) => this.logger.error(`Failed to roll back counter draft ${draft.orderNo}: ${e.message}`));
       throw err;
     }
 
-    // The draft's date on every attempt, so a retry cannot move the document to another GST month
-    const invoice = await this.mintInvoice(token, companyId, draft, draft.createdAt);
-    const completed = await this.complete(draft, actor, payment, receipt, invoice, draft.createdAt, customer, 'COUNTER_SALE');
+    // The sale's own moment on every attempt, so a retry cannot move the document to another GST month
+    const invoice = await this.mintInvoice(token, companyId, draft, issuedAt);
+    const completed = await this.complete(draft, actor, payment, receipt, invoice, issuedAt, customer, 'COUNTER_SALE');
     return {
       ...toOrderView(completed),
       orderId: completed.id,
@@ -174,6 +221,59 @@ export class CounterSalesService {
       // The demo's possible-duplicate warning: the sale is already done, so it only informs
       warnings: await this.orders.duplicateWarnings(companyId, completed),
     };
+  }
+
+  /** A sale of a saved draft that got no receipt: the draft's header and lines as they were (ids included), open to edit again. */
+  private async restoreDraft(saved: OrderWithItems, actor: Actor) {
+    await this.prisma.$transaction(async (tx) => {
+      const res = await tx.salesOrder.updateMany({
+        where: { id: saved.id, status: OrderStatus.DRAFT, NOT: { paymentComponents: { equals: Prisma.DbNull } } },
+        data: {
+          channel: saved.channel,
+          channelReason: saved.channelReason,
+          seriesPrefix: saved.seriesPrefix,
+          sisterCompany: saved.sisterCompany,
+          customerId: saved.customerId,
+          customerName: saved.customerName,
+          customerGstin: saved.customerGstin,
+          priceLevel: saved.priceLevel,
+          priority: saved.priority,
+          wantedBy: saved.wantedBy,
+          paymentComponents: Prisma.DbNull,
+          deliveryRequired: saved.deliveryRequired,
+          placeOfSupply: saved.placeOfSupply,
+          isInterState: saved.isInterState,
+          ...this.orders.totalsData(saved),
+          discountReason: saved.discountReason,
+          discountNote: saved.discountNote,
+          paymentMode: saved.paymentMode,
+          creditReasons: saved.creditReasons ?? Prisma.DbNull,
+          minShelfLifeDays: saved.minShelfLifeDays,
+          priceHoldReasons: saved.priceHoldReasons,
+          discrepancyNote: saved.discrepancyNote,
+          discrepancyFlaggedAt: saved.discrepancyFlaggedAt,
+          creditOverrideApproved: saved.creditOverrideApproved,
+          creditApprovedAmount: saved.creditApprovedAmount,
+          creditAllowanceId: saved.creditAllowanceId,
+          creditAllowanceAmount: saved.creditAllowanceAmount,
+        },
+      });
+      if (res.count !== 1) return; // Finished or cancelled meanwhile: not a draft to put back
+      await tx.orderItem.deleteMany({ where: { orderId: saved.id } });
+      await tx.orderItem.createMany({ data: saved.items });
+      const detail = `${saved.orderNo}: the counter sale was not made (its receipt was refused); the draft is as it was before`;
+      await this.lifecycle.audit(tx, saved.id, OrderStatus.DRAFT, OrderStatus.DRAFT, actor, act('DRAFT_SAVED', detail));
+    });
+  }
+
+  /** The moment a counter sale in flight began: a saved draft's is in its trail, a new sale's is the order's own. */
+  private async saleStartedAt(order: OrderWithItems): Promise<Date> {
+    const started = await this.prisma.orderAuditLog.findFirst({
+      where: { orderId: order.id, note: SALE_STARTED },
+      orderBy: [{ timestamp: 'desc' }, { id: 'desc' }],
+      select: { timestamp: true },
+    });
+    return started?.timestamp ?? order.createdAt;
   }
 
   /**
@@ -212,12 +312,13 @@ export class CounterSalesService {
       });
     }
 
-    // Read before the transaction: credit days and the on-account check
+    // Read before the transaction: credit terms and the on-account check
     const customer = await this.customerReader.getCreditSnapshot(order.customerId);
     const payment = await this.settlePayment(order.grandTotal, dto, customer, order);
+    if (!saleInFlight) await this.assertNoExpiredPick(companyId, order);
     const receipt = await this.mintReceipt(token, companyId, order, payment);
 
-    const issuedAt = saleInFlight ? order.createdAt : new Date();
+    const issuedAt = saleInFlight ? await this.saleStartedAt(order) : new Date();
     const invoice = await this.mintInvoice(token, companyId, order, issuedAt);
     const completed = await this.complete(order, actor, payment, receipt, invoice, issuedAt, customer, saleInFlight ? 'COUNTER_SALE' : 'COUNTER_COMPLETE');
     return {
@@ -235,23 +336,38 @@ export class CounterSalesService {
     };
   }
 
+  /**
+   * A pickup whose picked stock has expired since (demo billLine EXPIRED_BATCH) is refused before its receipt and its invoice; the
+   * same rule refuses every invoice in compliance. A pickup already invoiced (a retry) finishes.
+   */
+  private async assertNoExpiredPick(companyId: string, order: OrderWithItems) {
+    const expired = await this.pricing.expiredPick(companyId, order.id);
+    if (expired.length === 0 || (await this.settings.liveDocuments(companyId, order.id)).length > 0) return;
+    const named = expired.map((b) => `${b.itemName}, batch ${b.batchNumber}${b.lot > 1 ? ` lot ${b.lot}` : ''}, expiry ${formatBusinessDate(b.expiryDate)}`);
+    throw new ConflictException({
+      error: ERROR_CODES.BATCH_EXPIRED,
+      message: `Expired stock cannot be sold, so nothing was invoiced. ${order.orderNo}: ${named.join('; ')}. Ask for a recheck of ${order.orderNo}: the godown flags the batch as expired and billing has the line picked again.`,
+      details: { orderId: order.id, batches: expired.map((b) => ({ orderId: order.id, orderNo: order.orderNo, ...b })) },
+    });
+  }
+
   async listReceipts(companyId: string, query: ListOrderReceiptsQueryDto) {
     const where: Prisma.SalesOrderWhereInput = { companyId, receiptNo: { not: null } };
     if (query.customerId) where.customerId = query.customerId;
     if (query.paymentMode) where.paymentMode = query.paymentMode;
     if (query.channel) where.channel = query.channel;
-    // completedAt is set with receiptNo by complete() and never cleared, so a receipt always has it: the sort is not nullable,
-    // and IS NOT NULL (or the date range) lets the [companyId, completedAt desc, id desc] index skip every order never completed
-    where.completedAt = dateRange(query.from, query.to) ?? { not: null };
+    // completedAt is set with receiptNo by complete() and never cleared, so a receipt always has it and the sort is not nullable
+    const completedAt = dateRange(query.from, query.to);
+    if (completedAt) where.completedAt = completedAt;
     const or = searchAcross(query.search, ['receiptNo', 'orderNo', 'invoiceNo', 'customerName']);
     if (or) where.OR = or;
-    // page or cursor on (completedAt, id); the index is [companyId, completedAt desc, id desc] (AGENT.md §3.3)
-    const { rows: orders, pagination, nextCursor } = await pageOrCursor(
+    // page or cursor on (completedAt, id), on the receipts' own partial indexes: "receiptNo" IS NOT NULL is their condition (AGENT.md §3.3)
+    const { rows: orders, pagination, nextCursor } = await boundedList(
       query,
       { sortBy: query.sortBy, sortOrder: query.sortOrder, nullable: false, date: true },
       where,
       (args) => this.prisma.salesOrder.findMany(args),
-      (w) => this.prisma.salesOrder.count({ where: w }),
+      (args) => this.prisma.salesOrder.count(args),
     );
 
     const items = orders.map((o) => {
@@ -277,14 +393,40 @@ export class CounterSalesService {
   }
 
   /**
+   * An instant counter sale cannot wait for the supervisor (release 0.1.0 A7): a chosen batch with fewer days left than the
+   * customer's minimum is refused, and so is a line that only stock with too few days left could cover. 409 SHELF_LIFE_SHORT,
+   * before any receipt or invoice exists. As a counter pickup the same order goes to the supervisor's approval instead.
+   */
+  private assertShelfLife(customer: CustomerCreditSnapshot, lines: PricedLine[], check: PriceCheck, shelfShort: Prisma.Decimal[]) {
+    const min = customer.minShelfLifeDays;
+    if (min <= 0) return;
+    const parts = [
+      ...check.lines.filter((l) => l.shortShelf).map((l) => `${l.name}: batch ${l.chosenBatch!.label} has ${countOf(l.chosenBatch!.daysLeft, 'day')} left`),
+      ...lines.flatMap((l, i) => (shelfShort[i]?.gt(0) ? [`${l.itemName}: ${Number(shelfShort[i])} ${l.uom} short of stock with that much left`] : [])),
+    ];
+    if (parts.length === 0) return;
+    throw new ConflictException({
+      error: ERROR_CODES.SHELF_LIFE_SHORT,
+      message: `${customer.name} takes stock with at least ${countOf(min, 'day')} of shelf life left. ${parts.join('; ')}. Choose another batch or cut the quantity, or submit it as a counter pickup, where a short batch goes to the supervisor's approval.`,
+      details: {
+        minShelfLifeDays: min,
+        shortBatches: check.lines.filter((l) => l.shortShelf).map((l) => ({ index: l.index, itemId: l.itemId, batchId: l.chosenBatchId, daysLeft: l.chosenBatch!.daysLeft })),
+        shortQty: lines.flatMap((l, i) => (shelfShort[i]?.gt(0) ? [{ index: i, itemId: l.itemId, qty: Number(shelfShort[i]) }] : [])),
+      },
+    });
+  }
+
+  /**
    * Invoice Total = Cash + UPI + Card + Bank + Cheque + Credit. Change comes only out of cash. An on-account part needs a
-   * credit facility and must pass the credit check, unless the supervisor's override already covers it.
+   * credit facility and must pass the credit check, unless the supervisor's override or allowance already covers it. A block
+   * the allowance may pass is let through when the allowance has enough left today for the part above what was approved (only
+   * that part counts); the use itself happens when the sale completes. Checked before any receipt or invoice exists.
    */
   private async settlePayment(
     grandTotal: Prisma.Decimal,
     payment: CounterPaymentDto,
     customer: CustomerCreditSnapshot,
-    override: { creditOverrideApproved: boolean; creditApprovedAmount: Prisma.Decimal | null },
+    coverage: CreditCoverage,
   ): Promise<SettledPayment> {
     const components: StoredTender[] = payment.components.map((c) => ({ mode: c.mode, amount: c.amount, reference: c.reference?.trim() || null }));
     for (const c of components) {
@@ -319,18 +461,24 @@ export class CounterSalesService {
       });
     }
 
+    let allowance: SettledPayment['allowance'] = null;
     if (credit.gt(0)) {
       if (customer.creditLimit.lte(0)) {
         throw new BadRequestException({ error: ERROR_CODES.NO_CREDIT, message: `${customer.name} has no credit facility; collect the full amount.` });
       }
       const assessed = assessCredit(customer, await this.settings.getSettings(customer.companyId), credit, 'CREDIT');
-      const covered = override.creditOverrideApproved && override.creditApprovedAmount !== null && credit.lte(override.creditApprovedAmount);
-      if (assessed.stage === 'BLOCK' && !covered) {
-        throw new ConflictException({
-          error: ERROR_CODES.CREDIT_BLOCKED,
-          message: `On-account portion blocked: ${assessed.reasons[0]}. Collect payment, or raise a credit order for supervisor approval.`,
-          details: { reasons: assessed.reasons },
-        });
+      if (assessed.stage === 'BLOCK' && !isCovered(coverage, credit)) {
+        const covered = coveredAmount(coverage);
+        const above = credit.minus(covered);
+        const left = allowanceMayPass(assessed) ? await this.allowances.leftToday(customer.companyId, customer.customerId) : ZERO;
+        if (left.lte(0) || left.lt(above)) {
+          throw new ConflictException({
+            error: ERROR_CODES.CREDIT_BLOCKED,
+            message: `On-account portion blocked: ${assessed.reasons[0]}${left.gt(0) ? ` (the supervisor's allowance has ${formatInr(left)} left today)` : ''}. Collect payment, or raise a credit order for supervisor approval.`,
+            details: { reasons: assessed.reasons, ...(left.gt(0) ? { allowanceLeftToday: toNumber(left) } : {}) },
+          });
+        }
+        allowance = { amount: above, covered };
       }
     }
 
@@ -349,6 +497,7 @@ export class CounterSalesService {
       paymentMode,
       paymentReference: components.map((c) => c.reference).filter(Boolean).join(', ') || null,
       receiptComponents,
+      allowance,
     };
   }
 
@@ -402,8 +551,9 @@ export class CounterSalesService {
 
   /**
    * Completes the sale: the order, its audit entry and the events in one transaction. counter_completed takes the stock in the
-   * godown; charged_to_account puts the part on account on the customer's ledger. `tally` marks a sale brought in from Tally:
-   * both events say so (fromTally, tallyMasterId) and tallyBroughtInAt is stamped.
+   * godown; charged_to_account puts the part on account on the customer's ledger. The part on account is due by the customer's
+   * terms from the invoice date (invoiceDueDate, the same helper as a trip release), stored and sent in both events. `tally`
+   * marks a sale brought in from Tally: both events say so (fromTally, tallyMasterId) and tallyBroughtInAt is stamped.
    */
   async complete(
     order: OrderWithItems,
@@ -418,17 +568,25 @@ export class CounterSalesService {
   ): Promise<OrderWithItems> {
     const now = new Date();
     const onAccount = payment.credit.gt(0);
-    const dueDate = onAccount ? new Date(toDbDate(businessDate(issuedAt)).getTime() + customer.creditDays * DAY_MS) : null;
     const note = tally
       ? `Invoice ${invoice.invoiceNo} brought in from Tally (voucher ${tally.voucherNo ?? 'with no number'}, master id ${tally.masterId}), on account; no IRN: any IRN is Tally's business`
       : `Invoice ${invoice.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${payment.paymentMode})`;
     const origin = tally ? { fromTally: true, tallyMasterId: tally.masterId } : {};
     return this.prisma.$transaction(async (tx) => {
+      // The on-account part the supervisor's allowance lets through is taken now, with the status change. Too little left (another
+      // bill took it since settlePayment looked): nothing is completed, as any refusal after the receipt
+      const claim = payment.allowance ? await this.claimAllowance(tx, order, payment.allowance.amount, receipt, invoice) : null;
       // document_minted may have arrived already: the document date it stamped wins over this attempt's
-      const { invoicedAt } = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, select: { invoicedAt: true } });
+      const stamped = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, select: { invoicedAt: true, invoiceDate: true } });
+      const invoicedAt = stamped.invoicedAt ?? issuedAt;
+      // The invoice's business date, stored once (P9): the minted document's when it came first, else this moment's
+      const invoiceDate = stamped.invoiceDate ? fromDbDate(stamped.invoiceDate) : businessDateOf(invoicedAt);
+      // The part on account is due by the customer's terms from the invoice date (D-C1); nothing on account, no due date
+      const due = onAccount ? invoiceDueDate(customer, invoicedAt, issuedAt) : null;
       await this.lifecycle.transition(tx, order, OrderStatus.COMPLETED_COUNTER, actor, act(action, note), {
         invoiceNo: invoice.invoiceNo,
-        invoicedAt: invoicedAt ?? issuedAt,
+        invoicedAt,
+        invoiceDate: toDbDate(invoiceDate),
         ...(invoice.einvoice ? { einvoice: invoice.einvoice as Prisma.InputJsonValue } : {}),
         ...(invoice.ewayBill ? { ewayBill: invoice.ewayBill as Prisma.InputJsonValue } : {}),
         completedAt: now,
@@ -438,8 +596,10 @@ export class CounterSalesService {
         receiptNo: receipt?.receiptNo ?? null,
         amountReceived: payment.paid,
         creditAmount: payment.credit,
-        dueDate,
+        dueDate: due?.dbDate ?? null,
         ...(action !== 'COUNTER_COMPLETE' ? { creditStatus: onAccount ? CreditStatus.APPROVED : null } : {}),
+        // Passed under the allowance: blocked and let through, not an override
+        ...(claim ? { creditStatus: CreditStatus.OVERRIDDEN, creditAllowanceId: claim.allowanceId, creditAllowanceAmount: payment.allowance!.covered.plus(claim.amount) } : {}),
         ...(tally ? { tallyBroughtInAt: now } : {}),
         paymentMode: payment.paymentMode,
         paymentReference: payment.paymentReference,
@@ -447,6 +607,7 @@ export class CounterSalesService {
         cashTendered: payment.cashTendered,
         changeReturned: payment.change,
       });
+      if (claim) await this.allowances.record(tx, claim, { id: order.id, customerName: customer.name }, OrderStatus.COMPLETED_COUNTER, actor);
       const einvoice = invoice.einvoice as { irn?: string | null; ackNo?: string | null } | null | undefined;
       if (einvoice?.irn) {
         const detail = `${invoice.invoiceNo}: IRN ${einvoice.irn.slice(0, 12)}…, Ack ${einvoice.ackNo ?? ''}`;
@@ -459,15 +620,23 @@ export class CounterSalesService {
         orderId: row.id,
         orderNo: row.orderNo,
         invoiceNo: row.invoiceNo,
+        // The invoice's business date as stored (P9): the counter invoice e-mail shows it, never a day worked out again
+        invoiceDate,
         receiptNo: row.receiptNo,
         customerId: row.customerId,
         grandTotal: toNumber(row.grandTotal),
         creditAmount: toNumber(row.creditAmount),
+        // YYYY-MM-DD when a part is on account, else null: the counter invoice e-mail shows it
+        dueDate: due?.dueDate ?? null,
         billingOwnerId: row.billingOwnerId,
         completedBy: actor.id,
         items: eventItems(row.items),
+        // Sold from the shelf now, not from a pick: a card an earlier submit of this draft left holds nothing of the sale
+        instant: action !== 'COUNTER_COMPLETE',
         ...origin,
       });
+      // The lines billed off their list or customer rate, now that the sale is invoiced (A9): never at submit
+      await this.lifecycle.publishInvoiceRates(tx, row, { invoiceNo: row.invoiceNo!, invoiceDate }, actor.id);
       if (onAccount) {
         await this.lifecycle.publish(tx, KAFKA_EVENTS.ORDER_CHARGED_TO_ACCOUNT, row.id, {
           orderId: row.id,
@@ -476,13 +645,33 @@ export class CounterSalesService {
           customerId: row.customerId,
           invoiceNo: row.invoiceNo,
           amount: toNumber(payment.credit),
-          billedAt: issuedAt.toISOString(),
-          dueDate: dueDate!.toISOString().slice(0, 10),
+          // The bill's moment, and its date: the invoice date, the same day the due date counts from (D-C1)
+          billedAt: invoicedAt.toISOString(),
+          invoiceDate,
+          dueDate: due!.dueDate,
           tripId: null,
           ...origin,
         });
       }
       return row;
+    });
+  }
+
+  /** Locks the order, then takes `amount` from the customer's allowance; refuses the completion when too little is left. */
+  private async claimAllowance(
+    tx: Prisma.TransactionClient,
+    order: OrderWithItems,
+    amount: Prisma.Decimal,
+    receipt: { receiptNo: string } | null,
+    invoice: GeneratedDocuments,
+  ) {
+    await this.lifecycle.lock(tx, order);
+    const claim = await this.allowances.claim(tx, order.companyId, order.customerId, amount);
+    if (claim) return claim;
+    throw new ConflictException({
+      error: ERROR_CODES.CREDIT_BLOCKED,
+      message: `On-account portion blocked: another bill used the supervisor's allowance for ${order.customerName} meanwhile. ${order.orderNo} is not completed; invoice ${invoice.invoiceNo}${receipt ? ` and receipt ${receipt.receiptNo}` : ''} stand. Do not re-enter the sale: collect the amount or get the supervisor's approval, then retry POST /orders/${order.id}/counter-complete.`,
+      details: { orderId: order.id, orderNo: order.orderNo, invoiceNo: invoice.invoiceNo, receiptNo: receipt?.receiptNo ?? null },
     });
   }
 }

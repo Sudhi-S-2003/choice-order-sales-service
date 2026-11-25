@@ -2,6 +2,9 @@ FROM node:26-alpine AS builder
 
 RUN apk add --no-cache openssl
 
+# P9: the process runs in UTC; the code never reads the machine's zone, it names the business zone (BUSINESS_TIME_ZONE)
+ENV TZ=UTC
+
 WORKDIR /app
 
 COPY package*.json ./
@@ -22,6 +25,7 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=4003
+ENV TZ=UTC
 
 COPY --from=builder /app/package*.json ./
 COPY --from=builder /app/node_modules ./node_modules

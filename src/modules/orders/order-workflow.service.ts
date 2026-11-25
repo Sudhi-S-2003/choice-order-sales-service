@@ -1,12 +1,18 @@
-import { Injectable, ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException, Logger } from '@nestjs/common';
-import { CreditStatus, DiscrepancyReason, OrderStatus, Prisma } from '@prisma/client';
+import { BadRequestException, Injectable, ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException, Logger } from '@nestjs/common';
+import { CreditAllowance, CreditAllowanceKind, CreditStatus, DiscrepancyReason, OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { StaffReaderService } from '../../infrastructure/readers/staff-reader.service';
+import { assertCustomerActive } from './channel-policy';
 import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
 import { OrdersService } from './orders.service';
+import { AllowanceClaim, CreditAllowanceService, dateLabel } from './credit-allowance.service';
+import { coveredAmount } from './credit-policy';
+import { businessDateOf, fromDbDate, parseBusinessDate, parseInstant, toDbDate } from '../../common/utils/date.util';
 import {
+  CreditAllowanceGrantDto,
+  CreditApprovalDto,
   CreditDecisionDto,
   MoveBillingOwnerDto,
   RecheckOrderDto,
@@ -14,7 +20,7 @@ import {
   RevokeOrderDto,
   ListCreditOverridesQueryDto,
 } from './dto/order.dto';
-import { pageOrCursor } from '../../common/dto/keyset-list';
+import { boundedList, inChunks } from '../../common/dto/bounded-list';
 import { dateRange } from '../../common/dto/list-query';
 import {
   CANCELLABLE_STATUSES,
@@ -22,12 +28,14 @@ import {
   ERROR_CODES,
   KAFKA_EVENTS,
   RECHECK_FROM_STATUSES,
+  RESERVATION_FAILURE_WORDS,
 } from '../../common/constants/business.constants';
 import { dec, formatInr, toNumber, ZERO } from '../../common/utils/money.util';
-import { businessDate, toDbDate } from '../../common/utils/date.util';
-import { eventItems, isEditable, isReloading, OrderWithItems, toOrderView } from './order-view.mapper';
+import { CreditTerms, invoiceDueDate } from '../../common/utils/due-date.util';
+import { CLEAR_DISCREPANCY, eventItems, isEditable, isReloading, OrderWithItems, toOrderView } from './order-view.mapper';
 import { statusAfterHold } from './price-check';
 import { countOf } from '../../common/utils/plural.util';
+import { batchLabel } from './batch-cost';
 
 export interface InventoryVerifiedEvent {
   orderId: string;
@@ -38,14 +46,38 @@ export interface InventoryVerifiedEvent {
 export interface InventoryDiscrepancyEvent {
   orderId: string;
   flaggedBy: string;
+  // One entry per flagged pick line: an order line picked from several batches may have several
   discrepancies: Array<{
     orderItemId: string;
     requestedQty?: number;
     verifiedQty: number;
+    // What the pick line fell short by (all of a wrong batch): inventory released as much of its reservation
     shortageQty?: number;
     reason?: string;
     notes?: string;
+    // On WRONG_BATCH (release 0.1.0 A7): the batch the godown picked, always recorded (D-B6)
+    pickedBatchId?: string | null;
+    pickedBatchNumber?: string | null;
+    pickedLot?: number | null;
   }>;
+}
+
+/** choice.inventory.reservation_failed: the godown's message, and since A7 its reasonCode. */
+export interface ReservationFailedEvent {
+  orderId: string;
+  reason: string;
+  reasonCode?: string | null;
+}
+
+/**
+ * What billing reads on the draft a refused reservation returns (A7): for a batch or shelf-life code, what happened and what to
+ * do, around the godown's own message (the item, how much is short); for any other code the godown's message, as before.
+ */
+export function reservationFailureNote(event: Pick<ReservationFailedEvent, 'reason' | 'reasonCode'>): string {
+  const reason = (event.reason ?? '').trim();
+  const words = event.reasonCode ? RESERVATION_FAILURE_WORDS[event.reasonCode] : undefined;
+  if (!words) return reason || 'The godown could not reserve the stock.';
+  return [words.lead, reason && (/[.!?]$/.test(reason) ? reason : `${reason}.`), words.next].filter(Boolean).join(' ');
 }
 
 export interface TripReleasedEvent {
@@ -79,7 +111,9 @@ export interface DocumentMintedPayload {
   orderId: string;
   docType: string;
   docNo: string;
-  invoiceDate: string;
+  // The document's moment (RFC 3339, Z) and its business date (YYYY-MM-DD), since P9
+  invoicedAt: string | null;
+  invoiceDate: string | null;
   irn: string | null;
   ackNo: string | null;
   ewbNo: string | null;
@@ -93,6 +127,15 @@ export interface EInvoiceCancelledPayload {
   docType: string;
   docNo: string;
   irn: string | null;
+  reasonCode: string | null;
+  cancelledAt: string | null;
+}
+
+export interface EwayBillCancelledPayload {
+  orderId: string;
+  docType: string;
+  docNo: string;
+  ewbNo: string | null;
   reasonCode: string | null;
   cancelledAt: string | null;
 }
@@ -154,6 +197,7 @@ export class OrderWorkflowService {
     private readonly customers: CustomerReaderService,
     private readonly staff: StaffReaderService,
     private readonly settings: ComplianceSettingsReaderService,
+    private readonly allowances: CreditAllowanceService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -214,13 +258,14 @@ export class OrderWorkflowService {
   // ---------------------------------------------------------------------------
 
   async listCreditOverrides(companyId: string, query: ListCreditOverridesQueryDto) {
-    const where: Prisma.CreditOverrideWhereInput = { companyId, status: { in: query.status } };
+    const statuses = [...new Set(query.status)];
+    const where: Prisma.CreditOverrideWhereInput = { companyId, status: statuses.length === 1 ? statuses[0] : { in: statuses } };
     if (query.customerId) where.customerId = query.customerId;
     if (query.orderId) where.orderId = query.orderId;
     const createdAt = dateRange(query.from, query.to);
     if (createdAt) where.createdAt = createdAt;
     // page or cursor on (createdAt, id) (AGENT.md §3.3)
-    const { rows, pagination, nextCursor } = await pageOrCursor(
+    const { rows, pagination, nextCursor } = await boundedList(
       query,
       { sortBy: query.sortBy, sortOrder: query.sortOrder, date: true },
       where,
@@ -233,7 +278,8 @@ export class OrderWorkflowService {
             },
           },
         }),
-      (w) => this.prisma.creditOverride.count({ where: w }),
+      (args) => this.prisma.creditOverride.count(args),
+      { each: statuses.map((status) => ({ status })), keys: (args) => this.prisma.creditOverride.findMany({ ...args, select: { id: true, createdAt: true } }) },
     );
 
     const items = rows.map((r) => ({
@@ -257,20 +303,52 @@ export class OrderWorkflowService {
     return { items, pagination, nextCursor };
   }
 
-  async approveCredit(actor: Actor, companyId: string, orderId: string, dto: CreditDecisionDto) {
+  /**
+   * Approves the held bill. With `allowance` the supervisor also gives the customer an allowance (release 0.1.0, S2): never for
+   * a customer without a credit facility (NO_CREDIT_FACILITY), at least the part of this bill not yet approved
+   * (ALLOWANCE_TOO_SMALL: on a bill approved before and held again by an edit, only the increase), and that part is its first
+   * use. It ends the customer's live allowance (D-C5).
+   */
+  async approveCredit(actor: Actor, companyId: string, orderId: string, dto: CreditApprovalDto) {
     const note = this.requireNote(dto);
     const order = await this.orders.findOrThrow(companyId, orderId);
     this.assertStatus(order, [OrderStatus.CREDIT_HOLD]);
+    // Read before the transaction: the customer's credit facility, only when an allowance is given
+    const grant = dto.allowance ? await this.allowanceGrant(order, dto.allowance) : null;
 
-    const updated = await this.prisma.$transaction(async (tx) => {
+    const { updated, allowance } = await this.prisma.$transaction(async (tx) => {
+      let claim: AllowanceClaim | null = null;
+      let allowance: CreditAllowance | null = null;
+      if (grant) {
+        await this.lifecycle.lock(tx, order);
+        allowance = await this.allowances.grant(tx, {
+          companyId: order.companyId,
+          customerId: order.customerId,
+          customerName: order.customerName,
+          order,
+          kind: grant.kind,
+          amountPerDay: grant.amount,
+          endDate: grant.endDate,
+          reason: note,
+          actor,
+        });
+        claim = await this.allowances.claim(tx, order.companyId, order.customerId, grant.uncovered);
+        if (grant.uncovered.gt(0) && !claim) {
+          // Cannot happen on an allowance given a moment ago in this transaction for at least this amount; never pass silently
+          throw new ConflictException({ error: ERROR_CODES.ALLOWANCE_CHANGED, message: `The new allowance for ${order.customerName} could not take this bill. Reload and try again.` });
+        }
+      }
       // A first hold goes to the godown; a hold raised by an edit after picking returns to its truck or to staging
-      await this.lifecycle.transition(tx, order, statusAfterHold(order), actor, act('CREDIT_OVERRIDE_APPROVED', note), {
+      const next = statusAfterHold(order);
+      await this.lifecycle.transition(tx, order, next, actor, act('CREDIT_OVERRIDE_APPROVED', note), {
         creditStatus: CreditStatus.OVERRIDDEN,
         creditOverrideApproved: true,
         creditOverrideBy: actor.id,
         creditOverrideNote: note,
         creditApprovedAmount: order.grandTotal,
+        ...this.orders.allowanceData(claim, order),
       });
+      if (claim) await this.allowances.record(tx, claim, order, next, actor);
       await this.decidePendingOverride(tx, order.id, 'APPROVED', actor, note);
       const row = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
 
@@ -284,13 +362,51 @@ export class OrderWorkflowService {
         note,
       });
       await this.orders.publishRouting(tx, row, []);
-      return row;
+      return { updated: row, allowance };
     });
 
     return {
       ...toOrderView(updated),
       creditApprovedAmount: toNumber(updated.creditApprovedAmount),
+      // The allowance given with this approval, if any
+      creditAllowance: allowance ? this.allowances.toView(allowance, businessDateOf(this.allowances.now()), grant!.uncovered) : null,
     };
+  }
+
+  /**
+   * The checks on an allowance given with an approval, before the transaction: the customer has a credit facility, the amount
+   * covers the part of the bill not yet approved, and the dates fit the kind.
+   */
+  private async allowanceGrant(order: OrderWithItems, input: CreditAllowanceGrantDto) {
+    const customer = await this.customers.getCreditSnapshot(order.customerId);
+    // A deactivated customer (M3) is given no allowance; approving this bill only stays possible
+    assertCustomerActive(customer, 'giving them a credit allowance');
+    if (customer.creditLimit.lte(0)) {
+      throw new BadRequestException({
+        error: ERROR_CODES.NO_CREDIT_FACILITY,
+        message: `${order.customerName} has no credit facility: approve this bill only.`,
+        details: { customerId: order.customerId },
+      });
+    }
+    const amount = dec(input.amount);
+    // Only what is not yet approved counts: on a bill approved before and held again by an edit, the increase
+    const uncovered = Prisma.Decimal.max(order.grandTotal.minus(coveredAmount(order)), ZERO);
+    if (amount.lt(uncovered)) {
+      throw new BadRequestException({
+        error: ERROR_CODES.ALLOWANCE_TOO_SMALL,
+        message: `The allowance must cover at least ${uncovered.equals(order.grandTotal) ? 'this bill' : 'the part of this bill not yet approved'} (${formatInr(uncovered)}).`,
+        details: { needed: toNumber(uncovered) },
+      });
+    }
+    const today = businessDateOf(this.allowances.now());
+    const endDate = input.endDate ?? null;
+    if (input.kind === CreditAllowanceKind.TODAY && endDate !== null && endDate !== today) {
+      throw new BadRequestException({ error: ERROR_CODES.INVALID_END_DATE, message: 'An allowance for today ends today. Give a standing allowance for longer.' });
+    }
+    if (endDate !== null && endDate < today) {
+      throw new BadRequestException({ error: ERROR_CODES.END_IN_PAST, message: `The last day cannot be before today (${dateLabel(today)}).` });
+    }
+    return { kind: input.kind as CreditAllowanceKind, amount, endDate, uncovered };
   }
 
   /** Back to billing as a draft, for example to collect an advance: the stock is released and it comes off its truck. */
@@ -306,11 +422,15 @@ export class OrderWorkflowService {
         creditOverrideBy: actor.id,
         creditOverrideNote: `Rejected: ${note}`,
         creditApprovedAmount: null,
+        // Nothing approved stands, the allowance's part neither: a later submit is checked afresh
+        ...(order.creditAllowanceId ? { creditAllowanceId: null, creditAllowanceAmount: ZERO } : {}),
       });
+      // What it counted on the allowance today comes back; an earlier day's stays counted
+      if (order.creditAllowanceId) await this.allowances.giveBack(tx, order, OrderStatus.DRAFT, actor);
       // Back to draft: inventory releases the stock and closes the card on credit_rejected, so a later submit is picked afresh
       await tx.orderItem.updateMany({
         where: { orderId: order.id },
-        data: { reservedQty: ZERO, loaded: false, verifiedQty: null, batchId: null, isDiscrepancy: false, discrepancyReason: null, discrepancyNotes: null },
+        data: { reservedQty: ZERO, loaded: false, verifiedQty: null, batchId: null, ...CLEAR_DISCREPANCY },
       });
       await this.decidePendingOverride(tx, order.id, 'REJECTED', actor, note);
       const row = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
@@ -409,6 +529,8 @@ export class OrderWorkflowService {
         where: { orderId: order.id, status: 'PENDING' },
         data: { status: 'WITHDRAWN', decidedAt: now },
       });
+      // What it counted on the supervisor's allowance today comes back; an earlier day's stays counted
+      if (order.creditAllowanceId) await this.allowances.returnFor(tx, order, OrderStatus.CANCELLED, actor);
 
       // Inventory releases the batch reservations on this event; logistics takes the stop off its truck
       await this.lifecycle.publish(tx, KAFKA_EVENTS.ORDER_CANCELLED, order.id, {
@@ -496,11 +618,12 @@ export class OrderWorkflowService {
         recheckRequestedBy: null,
         recheckRequestedAt: null,
       });
+      await this.recordCheck(tx, order, event.verifiedBy);
       for (const item of order.items) {
         if (item.verifiedQty === null || item.isDiscrepancy) {
           await tx.orderItem.update({
             where: { id: item.id },
-            data: { verifiedQty: item.requestedQty, isDiscrepancy: false, discrepancyReason: null, discrepancyNotes: null },
+            data: { verifiedQty: item.requestedQty, ...CLEAR_DISCREPANCY },
           });
         }
       }
@@ -535,10 +658,11 @@ export class OrderWorkflowService {
         recheckRequestedBy: null,
         recheckRequestedAt: null,
       });
+      await this.recordCheck(tx, order, event.verifiedBy);
       for (const item of unpicked) {
         await tx.orderItem.update({
           where: { id: item.id },
-          data: { verifiedQty: item.requestedQty, isDiscrepancy: false, discrepancyReason: null, discrepancyNotes: null },
+          data: { verifiedQty: item.requestedQty, ...CLEAR_DISCREPANCY },
         });
       }
     });
@@ -553,31 +677,45 @@ export class OrderWorkflowService {
     const flagged = (event.discrepancies ?? [])
       .filter((d) => lineIds.has(d.orderItemId))
       .map((d) => ({ ...d, reason: d.reason && validReasons.includes(d.reason) ? (d.reason as DiscrepancyReason) : DiscrepancyReason.SHORTAGE }));
+    const picked = (d: (typeof flagged)[number]) =>
+      d.reason === DiscrepancyReason.WRONG_BATCH && d.pickedBatchId && d.pickedBatchNumber ? ` (picked ${batchLabel(d.pickedBatchNumber, d.pickedLot ?? 1)})` : '';
     const summary = flagged
       .map((d) => {
         const item = order.items.find((i) => i.id === d.orderItemId)!;
-        return `${item.itemName}: requested ${Number(item.requestedQty)}, found ${d.verifiedQty} sound — ${DISCREPANCY_LABELS[d.reason]}${d.notes ? `. ${d.notes}` : ''}`;
+        return `${item.itemName}: requested ${Number(d.requestedQty ?? item.requestedQty)}, found ${d.verifiedQty} sound — ${DISCREPANCY_LABELS[d.reason]}${picked(d)}${d.notes ? `. ${d.notes}` : ''}`;
       })
       .join('\n');
     const recheck = order.status === OrderStatus.RECHECK ? `Recheck (${order.recheckReason}): ` : '';
 
     const actor = { id: event.flaggedBy, role: SYSTEM_ROLE('inventory-godown-service') };
     await this.prisma.$transaction(async (tx) => {
-      for (const d of flagged) {
+      for (const item of order.items) {
+        const lines = flagged.filter((d) => d.orderItemId === item.id);
+        if (lines.length === 0) continue;
+        const short = lines.reduce((sum, d) => sum.plus(d.shortageQty ?? dec(d.requestedQty ?? item.requestedQty).minus(d.verifiedQty)), ZERO);
+        const left = (qty: Prisma.Decimal) => Prisma.Decimal.max(qty.minus(short), ZERO);
+        // Billing settles one issue a line: a wrong batch first, since only it can be used as picked
+        const wrong = lines.find((d) => d.reason === DiscrepancyReason.WRONG_BATCH);
+        const d = wrong ?? lines[lines.length - 1];
         await tx.orderItem.update({
-          where: { id: d.orderItemId },
+          where: { id: item.id },
           data: {
-            verifiedQty: dec(d.verifiedQty),
+            verifiedQty: left(dec(item.requestedQty)),
+            reservedQty: left(dec(item.reservedQty)),
             isDiscrepancy: true,
             discrepancyReason: d.reason,
-            discrepancyNotes: d.notes?.trim() || null,
+            discrepancyNotes: [...new Set(lines.map((l) => l.notes?.trim()).filter(Boolean))].join('; ') || null,
+            // What the godown picked, for "Use batch X": only a wrong batch names one
+            pickedBatchId: wrong?.pickedBatchId ?? null,
+            pickedBatchNumber: wrong?.pickedBatchNumber ?? null,
+            pickedLot: wrong?.pickedLot ?? null,
           },
         });
       }
       // The godown checks every line before it can flag any: the others were found as requested
       for (const item of order.items) {
         if (!flagged.some((d) => d.orderItemId === item.id) && item.verifiedQty === null) {
-          await tx.orderItem.update({ where: { id: item.id }, data: { verifiedQty: item.requestedQty, isDiscrepancy: false, discrepancyReason: null, discrepancyNotes: null } });
+          await tx.orderItem.update({ where: { id: item.id }, data: { verifiedQty: item.requestedQty, ...CLEAR_DISCREPANCY } });
         }
       }
       await this.lifecycle.transition(tx, order, OrderStatus.DISCREPANCY_FLAGGED, actor, act('DISCREPANCY_FLAGGED', `${recheck}${summary || 'Discrepancy flagged'}`), {
@@ -589,12 +727,20 @@ export class OrderWorkflowService {
         recheckRequestedBy: null,
         recheckRequestedAt: null,
       });
+      await this.recordCheck(tx, order, event.flaggedBy);
     });
+  }
+
+  /** GET /orders?checkedBy=: the person checked the order, kept once however often they did. */
+  private async recordCheck(tx: Prisma.TransactionClient, order: OrderWithItems, userId: string) {
+    const check = { id: order.id, userId };
+    await tx.orderCheck.upsert({ where: { id_userId: check }, create: { ...check, companyId: order.companyId, createdAt: order.createdAt }, update: {} });
   }
 
   /**
    * Invoices are minted in logistics at release; the first release also charges a credit order to the customer's
-   * account, due after the credit days. An order released before (returned to the depot) keeps its invoice and freight.
+   * account, due by the customer's credit terms from the invoice date (invoiceDueDate). An order released before (returned
+   * to the depot) keeps its invoice, freight and due date.
    */
   async handleTripReleased(event: TripReleasedEvent) {
     const releasedAt = event.releasedAt ? new Date(event.releasedAt) : new Date();
@@ -602,7 +748,7 @@ export class OrderWorkflowService {
     const trip = event.tripNumber ?? event.tripId;
     const driver = eventDriver(event);
 
-    // One read for every stop's order and one for the credit days of the stops charged now, not one per stop
+    // One read for every stop's order and one for the credit terms of the stops charged now, not one per stop
     const stops = event.orders ?? [];
     const orders = await this.findManyForEvent(stops.map((s) => s.orderId));
     const charged = [...orders.values()].filter(
@@ -612,7 +758,7 @@ export class OrderWorkflowService {
         o.status !== OrderStatus.ASSIGNED_TO_VEHICLE &&
         this.lifecycle.canTransition(o.status, OrderStatus.ASSIGNED_TO_VEHICLE),
     );
-    const creditDaysOf = charged.length ? await this.customers.creditDaysOf(charged.map((o) => o.customerId)) : new Map<string, number>();
+    const termsOf = charged.length ? await this.customers.creditTermsOf(charged.map((o) => o.customerId)) : new Map<string, CreditTerms>();
 
     for (const stop of stops) {
       const order = orders.get(stop.orderId);
@@ -632,10 +778,18 @@ export class OrderWorkflowService {
       const priority = stop.stopPriority ?? order.tripStopPriority;
       const onTruck = `${trip} stop ${priority}${event.vehicleReg ? ` on ${event.vehicleReg}` : ''}`;
       const grandTotal = first && stop.grandTotal !== undefined ? dec(stop.grandTotal) : order.grandTotal;
+      // The invoice's value is compliance's, its freight inside the rounding: the order's parts keep adding up to it
+      const extraCharges = first ? dec(stop.extraCharges ?? order.extraCharges) : dec(order.extraCharges);
+      const roundOff = dec(order.roundOff).plus(grandTotal.minus(order.grandTotal)).minus(extraCharges.minus(dec(order.extraCharges)));
+      const rounded = roundOff.abs().lt(1);
+      if (!rounded) this.logger.error(`trip_released ${event.tripId}: ${order.orderNo} comes to another total than its invoice ${invoiceNo} (${grandTotal.toFixed(2)}); its round-off is kept`);
       const onCredit = first && order.paymentMode === 'CREDIT';
-      // Read before the loop: it reaches another database
-      const creditDays = onCredit ? creditDaysOf.get(order.customerId) ?? 0 : 0;
-      const dueDate = onCredit ? new Date(toDbDate(businessDate(releasedAt)).getTime() + creditDays * 86_400_000) : null;
+      // Terms read before the loop (another database): every charged customer is in termsOf, or creditTermsOf threw. The due
+      // date runs from the invoice date: one minted earlier (POST /orders/:id/mint-invoice) keeps its own, else the release (D-C1)
+      const due = onCredit ? invoiceDueDate(termsOf.get(order.customerId)!, order.invoicedAt, releasedAt) : null;
+      // The invoice's moment and business date, stored once (P9): an invoice minted earlier keeps both
+      const invoicedAt = order.invoicedAt ?? releasedAt;
+      const invoiceDate = order.invoiceDate ? fromDbDate(order.invoiceDate) : businessDateOf(invoicedAt);
 
       await this.prisma.$transaction(async (tx) => {
         await this.lifecycle.transition(
@@ -648,7 +802,8 @@ export class OrderWorkflowService {
             : act('RERELEASED', `Already invoiced as ${invoiceNo}; out again on ${onTruck}, no new invoice`),
           {
             invoiceNo,
-            invoicedAt: order.invoicedAt ?? releasedAt,
+            invoicedAt,
+            invoiceDate: toDbDate(invoiceDate),
             deliveryTripId: event.tripId,
             tripNumber: event.tripNumber ?? order.tripNumber,
             vehicleReg: event.vehicleReg ?? order.vehicleReg,
@@ -661,13 +816,16 @@ export class OrderWorkflowService {
               ? {
                   releasedAt,
                   grandTotal,
-                  extraCharges: dec(stop.extraCharges ?? 0),
+                  extraCharges,
+                  ...(rounded ? { roundOff } : {}),
                 }
               : {}),
-            ...(onCredit ? { creditAmount: grandTotal, dueDate } : {}),
+            ...(due ? { creditAmount: grandTotal, dueDate: due.dbDate } : {}),
           },
         );
-        if (onCredit) {
+        // The first release invoices the order: the lines billed off their list or customer rate (A9). A re-release is not an invoice
+        if (first) await this.lifecycle.publishInvoiceRates(tx, order, { invoiceNo, invoiceDate }, actor.id);
+        if (due) {
           await this.lifecycle.publish(tx, KAFKA_EVENTS.ORDER_CHARGED_TO_ACCOUNT, order.id, {
             orderId: order.id,
             orderNo: order.orderNo,
@@ -675,8 +833,10 @@ export class OrderWorkflowService {
             customerId: order.customerId,
             invoiceNo,
             amount: toNumber(grandTotal),
-            billedAt: releasedAt.toISOString(),
-            dueDate: dueDate!.toISOString().slice(0, 10),
+            // The bill's moment and date are the invoice's, the day the due date counts from (D-C1); an invoice minted early keeps them
+            billedAt: invoicedAt.toISOString(),
+            invoiceDate,
+            dueDate: due.dueDate,
             tripId: event.tripId,
           });
         }
@@ -764,18 +924,20 @@ export class OrderWorkflowService {
   /**
    * The godown could not reserve the stock. The blueprint refuses the submit with this message and the order stays with
    * billing, so it comes back as a draft showing why: billing splits it across godowns or cuts the quantity, and submits
-   * again. It leaves any truck and any waiting credit request. A redelivery finds it already a draft.
+   * again. It leaves any truck and any waiting credit request. A redelivery finds it already a draft. A7: a batch or shelf-life
+   * reasonCode reads in plain words (reservationFailureNote) on the draft and in its trail.
    */
-  async handleReservationFailed(event: { orderId: string; reason: string }) {
+  async handleReservationFailed(event: ReservationFailedEvent) {
     const order = await this.findForEvent(event.orderId);
     const awaiting: OrderStatus[] = [OrderStatus.PENDING_INVENTORY, OrderStatus.RECHECK, OrderStatus.PRICE_HOLD, OrderStatus.CREDIT_HOLD];
     if (!order || !awaiting.includes(order.status)) return;
     const actor = { id: 'inventory-godown-service', role: SYSTEM_ROLE('inventory-godown-service') };
     const tripId = order.deliveryTripId;
+    const note = reservationFailureNote(event);
     await this.prisma.$transaction(async (tx) => {
-      await this.lifecycle.transition(tx, order, OrderStatus.DRAFT, actor, act('RESERVATION_FAILED', event.reason), {
+      await this.lifecycle.transition(tx, order, OrderStatus.DRAFT, actor, act('RESERVATION_FAILED', note), {
         ...OFF_TRUCK,
-        discrepancyNote: event.reason,
+        discrepancyNote: note,
         creditStatus: null,
         creditReasons: [],
         priceHoldReasons: [],
@@ -786,7 +948,7 @@ export class OrderWorkflowService {
       // A draft holds no stock and no pick: a later submit reserves and picks afresh
       await tx.orderItem.updateMany({
         where: { orderId: order.id },
-        data: { reservedQty: ZERO, loaded: false, verifiedQty: null, batchId: null, isDiscrepancy: false, discrepancyReason: null, discrepancyNotes: null },
+        data: { reservedQty: ZERO, loaded: false, verifiedQty: null, batchId: null, ...CLEAR_DISCREPANCY },
       });
       await tx.creditOverride.updateMany({ where: { orderId: order.id, status: 'PENDING' }, data: { status: 'WITHDRAWN', decidedAt: new Date() } });
       if (tripId) {
@@ -795,7 +957,7 @@ export class OrderWorkflowService {
           orderNo: order.orderNo,
           tripId,
           status: OrderStatus.DRAFT,
-          reason: event.reason,
+          reason: note,
           revokedBy: actor.id,
         });
       }
@@ -961,15 +1123,18 @@ export class OrderWorkflowService {
 
     const previousEinvoice = this.jsonObject(order.einvoice);
     const previousEway = this.jsonObject(order.ewayBill);
-    const documentDate = doc.invoiceDate ? new Date(doc.invoiceDate) : order.invoicedAt;
+    // The document's moment (RFC 3339) and its business date (YYYY-MM-DD), as compliance numbered it (P9)
+    const documentAt = doc.invoicedAt ? parseInstant(doc.invoicedAt) : order.invoicedAt;
+    const documentDate = doc.invoiceDate ? parseBusinessDate(doc.invoiceDate) : order.invoiceDate ? fromDbDate(order.invoiceDate) : documentAt ? businessDateOf(documentAt) : null;
     const irnIsNew = !!doc.irn && previousEinvoice.irn !== doc.irn;
     const ewbIsNew = !!doc.ewbNo && previousEway.ewbNo !== doc.ewbNo;
-    const dateIsNew = documentDate?.getTime() !== order.invoicedAt?.getTime();
+    const dateIsNew = documentAt?.getTime() !== order.invoicedAt?.getTime() || documentDate !== fromDbDate(order.invoiceDate);
     if (order.invoiceNo === doc.docNo && !irnIsNew && !ewbIsNew && !dateIsNew) return;
 
     const data: Prisma.SalesOrderUpdateManyMutationInput = {
       invoiceNo: doc.docNo,
-      invoicedAt: documentDate,
+      invoicedAt: documentAt,
+      invoiceDate: documentDate ? toDbDate(documentDate) : null,
       // The event has no QR or validity: what the generate-documents response stored is kept
       ...(irnIsNew ? { einvoice: { ...previousEinvoice, irn: doc.irn, ackNo: doc.ackNo, isSandbox: doc.isSandbox } } : {}),
       ...(ewbIsNew ? { ewayBill: { ...previousEway, ewbNo: doc.ewbNo, status: doc.ewayBillStatus, isSandbox: doc.isSandbox } } : {}),
@@ -1004,7 +1169,8 @@ export class OrderWorkflowService {
   }
 
   /**
-   * Audit trail only for now: what a cancelled IRN means for the order and the bill is not decided.
+   * The audit trail, and `cancelledAt` on the order's copy: a trip does not start, nor a stop deliver, on a cancelled document
+   * (logistics reads it). What a cancelled IRN means for the order and the bill otherwise is not decided.
    */
   async handleEInvoiceCancelled(event: ComplianceEnvelope<EInvoiceCancelledPayload>) {
     const doc = event.payload;
@@ -1014,11 +1180,35 @@ export class OrderWorkflowService {
     if (!order) return;
 
     const note = `EINVOICE_CANCELLED: ${doc.docType} ${doc.docNo}, IRN ${doc.irn ?? 'none'}, reason code ${doc.reasonCode ?? 'none'}, at ${doc.cancelledAt ?? 'unknown'}`;
+    const held = this.jsonObject(order.einvoice);
+    const mine = doc.docType === 'INV' && order.invoiceNo === doc.docNo && !!doc.irn && held.irn === doc.irn;
+    await this.recordCancelled(event, order, note, mine ? { einvoice: { ...held, cancelledAt: doc.cancelledAt ?? new Date().toISOString() } } : {});
+  }
+
+  /** An e-Way Bill cancelled on the portal: as a cancelled IRN. */
+  async handleEwayBillCancelled(event: ComplianceEnvelope<EwayBillCancelledPayload>) {
+    const doc = event.payload;
+    if (!doc?.orderId || doc.docType !== 'INV') return;
+
+    const order = await this.findForEvent(doc.orderId);
+    if (!order) return;
+
+    const note = `EWAY_BILL_CANCELLED: ${doc.docNo}, EWB ${doc.ewbNo ?? 'none'}, reason code ${doc.reasonCode ?? 'none'}, at ${doc.cancelledAt ?? 'unknown'}`;
+    const held = this.jsonObject(order.ewayBill);
+    const mine = order.invoiceNo === doc.docNo && !!doc.ewbNo && held.ewbNo === doc.ewbNo;
+    await this.recordCancelled(event, order, note, mine ? { ewayBill: { ...held, status: 'CANCELLED', cancelledAt: doc.cancelledAt ?? new Date().toISOString() } } : {});
+  }
+
+  /** A redelivery finds its audit entry and changes nothing. The order's status is never touched. */
+  private async recordCancelled(event: ComplianceEnvelope<unknown>, order: OrderWithItems, note: string, data: Prisma.SalesOrderUpdateManyMutationInput) {
     const recorded = await this.prisma.orderAuditLog.findFirst({ where: { orderId: order.id, note }, select: { id: true } });
     if (recorded) return;
 
     const actor = { id: event.actorId ?? 'system', role: SYSTEM_ROLE('compliance-einvoice-service') };
-    await this.lifecycle.audit(this.prisma, order.id, order.status, order.status, actor, note);
+    await this.prisma.$transaction(async (tx) => {
+      if (Object.keys(data).length > 0) await tx.salesOrder.updateMany({ where: { id: order.id }, data });
+      await this.lifecycle.audit(tx, order.id, order.status, order.status, actor, note);
+    });
   }
 
   private jsonObject(value: Prisma.JsonValue): Record<string, Prisma.InputJsonValue> {
@@ -1087,7 +1277,7 @@ export class OrderWorkflowService {
   private async findManyForEvent(orderIds: string[]): Promise<Map<string, OrderWithItems>> {
     const ids = [...new Set(orderIds)];
     if (!ids.length) return new Map();
-    const rows = await this.prisma.salesOrder.findMany({ where: { id: { in: ids } }, include: { items: true } });
+    const rows = await inChunks(ids, (some) => this.prisma.salesOrder.findMany({ where: { id: { in: some } }, include: { items: true } }));
     const byId = new Map(rows.map((o) => [o.id, o]));
     for (const id of ids) if (!byId.has(id)) this.logger.warn(`Event references unknown order ${id}`);
     return byId;

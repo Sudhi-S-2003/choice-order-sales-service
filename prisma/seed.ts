@@ -1,7 +1,8 @@
-import { PrismaClient, OrderStatus, CreditStatus, OrderPriority, DiscrepancyReason, Prisma, SalesChannel, PriceLevel } from '@prisma/client';
+import { PrismaClient, OrderStatus, CreditStatus, OrderPriority, DiscrepancyReason, Prisma, SalesChannel } from '@prisma/client';
 import { lineAmounts, orderTotals } from '../src/common/utils/gst-calc.util';
 import { COMPANIES, seriesPrefixFor } from '../src/common/constants/business.constants';
 import { pricingDefaults } from '../src/modules/orders/price-check';
+import { businessDateOf, toDbDate } from '../src/common/utils/date.util';
 
 const prisma = new PrismaClient();
 
@@ -58,7 +59,7 @@ const orders: SeedOrder[] = [
     status: OrderStatus.CREDIT_HOLD,
     priority: OrderPriority.URGENT,
     paymentMode: 'CREDIT',
-    priceLevel: PriceLevel.CASH_AND_CARRY,
+    priceLevel: 'CASH_AND_CARRY',
     createdAt: daysAgo(0),
     lines: [
       { id: 'oi-001', itemId: 'item-ctl1001', godownId: 'gdn-chk', qty: 12, price: 620 },
@@ -78,7 +79,7 @@ const orders: SeedOrder[] = [
     customerGstin: '32AABCR1234F1Z1',
     status: OrderStatus.PENDING_INVENTORY,
     paymentMode: 'CREDIT',
-    priceLevel: PriceLevel.INSTITUTIONAL,
+    priceLevel: 'INSTITUTIONAL',
     createdAt: daysAgo(0),
     lines: [
       { id: 'oi-003', itemId: 'item-oil220', godownId: 'gdn-chk', qty: 4, price: 2280 },
@@ -94,7 +95,7 @@ const orders: SeedOrder[] = [
     customerGstin: '32AAFFM4567C1ZK',
     status: OrderStatus.DISCREPANCY_FLAGGED,
     paymentMode: 'CREDIT',
-    priceLevel: PriceLevel.RETAIL,
+    priceLevel: 'RETAIL',
     createdAt: daysAgo(1),
     lines: [
       { id: 'oi-005', itemId: 'item-chs310', godownId: 'gdn-wm', qty: 6, price: 1095, verifiedQty: 4, discrepancy: { reason: DiscrepancyReason.DAMAGED, notes: '2 blocks with torn vacuum seal' } },
@@ -115,7 +116,7 @@ const orders: SeedOrder[] = [
     customerGstin: '32AAHCM7788D1Z9',
     status: OrderStatus.VERIFIED,
     paymentMode: 'UPI',
-    priceLevel: PriceLevel.INSTITUTIONAL,
+    priceLevel: 'INSTITUTIONAL',
     createdAt: daysAgo(1),
     lines: [{ id: 'oi-007', itemId: 'item-2m771', godownId: 'gdn-chk', qty: 20, price: 255, verifiedQty: 20 }],
     extra: { creditStatus: CreditStatus.APPROVED, inventoryCheckerId: 'usr-manoj' },
@@ -128,7 +129,7 @@ const orders: SeedOrder[] = [
     customerGstin: '32AABCR1234F1Z1',
     status: OrderStatus.DELIVERED,
     paymentMode: 'CREDIT',
-    priceLevel: PriceLevel.INSTITUTIONAL,
+    priceLevel: 'INSTITUTIONAL',
     createdAt: daysAgo(3),
     lines: [{ id: 'oi-008', itemId: 'item-ctl1001', godownId: 'gdn-chk', qty: 10, price: 580, verifiedQty: 10 }],
     extra: {
@@ -151,7 +152,7 @@ const orders: SeedOrder[] = [
     channel: SalesChannel.RETAIL,
     status: OrderStatus.COMPLETED_COUNTER,
     paymentMode: 'CASH',
-    priceLevel: PriceLevel.CASH_AND_CARRY,
+    priceLevel: 'CASH_AND_CARRY',
     deliveryRequired: false,
     createdAt: daysAgo(0),
     lines: [
@@ -179,7 +180,7 @@ const orders: SeedOrder[] = [
     customerGstin: '32AAJFF1122K1ZT',
     status: OrderStatus.DELIVERED,
     paymentMode: 'CREDIT',
-    priceLevel: PriceLevel.CASH_AND_CARRY,
+    priceLevel: 'CASH_AND_CARRY',
     createdAt: daysAgo(5),
     lines: [{ id: 'oi-011', itemId: 'item-ctl1001', godownId: 'gdn-wm', qty: 5, price: 620, verifiedQty: 5 }],
     extra: {
@@ -203,7 +204,7 @@ const orders: SeedOrder[] = [
     customerGstin: '32AAHFK5101M1ZJ',
     status: OrderStatus.VERIFIED,
     paymentMode: 'CREDIT',
-    priceLevel: PriceLevel.CASH_AND_CARRY,
+    priceLevel: 'CASH_AND_CARRY',
     createdAt: daysAgo(1),
     lines: [{ id: 'oi-101', itemId: 'item-sau415', godownId: 'gdn-ptt', qty: 12, price: 128, verifiedQty: 12 }],
     extra: { creditStatus: CreditStatus.APPROVED, inventoryCheckerId: 'usr-manoj' },
@@ -250,7 +251,7 @@ async function main() {
         customerGstin: o.customerGstin,
         billingAgentId: 'usr-anjali',
         billingOwnerId: 'usr-anjali',
-        priceLevel: o.priceLevel as PriceLevel,
+        priceLevel: o.priceLevel,
         status: o.status,
         priority: o.priority ?? OrderPriority.STANDARD,
         deliveryRequired: o.deliveryRequired ?? true,
@@ -263,6 +264,8 @@ async function main() {
         releasedAt: o.extra?.invoiceNo ? o.createdAt : null,
         amountReceived: o.status === OrderStatus.COMPLETED_COUNTER ? totals.grandTotal : 0,
         createdAt: o.createdAt,
+        // The invoice's business date (P9), set with invoicedAt as the invoicing code sets it
+        ...(o.extra?.invoicedAt ? { invoiceDate: toDbDate(businessDateOf(o.extra.invoicedAt as Date)) } : {}),
         ...o.extra,
         items: {
           create: priced.map(({ l, amounts }) => {
@@ -287,6 +290,11 @@ async function main() {
             };
           }),
         },
+        // The stage times: sent to the godown when raised, checked half an hour later
+        ...(o.status === OrderStatus.DRAFT ? {} : { submittedAt: o.createdAt }),
+        ...(o.extra?.inventoryCheckerId ? { verifiedAt: new Date(o.createdAt.getTime() + 30 * 60 * 1000) } : {}),
+        // Who checked the pick, as the godown's result writes it
+        ...(o.extra?.inventoryCheckerId ? { checks: { create: [{ userId: o.extra.inventoryCheckerId as string, companyId, createdAt: o.createdAt }] } } : {}),
         auditLogs: {
           create: [{ fromStatus: OrderStatus.DRAFT, toStatus: o.status, actorId: 'usr-anjali', actorRole: 'BILLING', note: 'Seeded demo order', timestamp: o.createdAt }],
         },
@@ -308,6 +316,32 @@ async function main() {
     }
   }
   console.log(`Seeded ${orders.length} demo sales orders`);
+
+  // A claim tag on a delivered sale's line (release 0.1.0 A10): the chicken on CW-05601/26-27, from procurement's demo poultry
+  // supplier. Keyed by the line's id, as every line tag is. No brand: a tag names its brand by inventory's id (P6 M6), and the
+  // brands inventory's seed makes have generated ids
+  const tagged = await prisma.salesOrder.findUnique({ where: { id: 'ord-2026-0005' }, select: { companyId: true, invoiceDate: true } });
+  if (tagged?.invoiceDate) {
+    await prisma.orderClaim.upsert({
+      where: { id: 'oi-008' },
+      update: {},
+      create: {
+        id: 'oi-008',
+        orderId: 'ord-2026-0005',
+        orderItemId: 'oi-008',
+        companyId: tagged.companyId,
+        invoiceDate: tagged.invoiceDate,
+        brandId: null,
+        brand: null,
+        supplierId: 'sup-001',
+        supplierName: 'Kerala Cold Chain Poultry (DEMO)',
+        expectedAmount: 450,
+        note: 'Scheme: 7.5% back on the November lot',
+        taggedBy: 'usr-anjali',
+        taggedAt: daysAgo(1),
+      },
+    });
+  }
 
   // The price rules each company starts with (a missing row means the same defaults)
   for (const companyId of COMPANIES) {

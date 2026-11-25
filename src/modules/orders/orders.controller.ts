@@ -1,17 +1,25 @@
-import { Controller, ForbiddenException, Get, Post, Put, Body, Param, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
+import { Controller, Delete, ForbiddenException, Get, Post, Put, Body, Param, Query, UseGuards, HttpCode, HttpStatus } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { OrdersService } from './orders.service';
 import { OrderWorkflowService } from './order-workflow.service';
 import { CounterSalesService } from './counter-sales.service';
 import { OrderPriceHoldService } from './order-price-hold.service';
 import { TallyBringInService } from './tally-bring-in.service';
+import { CreditAllowanceService } from './credit-allowance.service';
+import { OrderClaimsService } from './order-claims.service';
 import { Actor } from './order-lifecycle.service';
 import {
   CreateOrderDto,
   AdjustOrderDto,
+  UsePickedBatchDto,
   CounterSaleDto,
   CounterPaymentDto,
   CreditDecisionDto,
+  CreditApprovalDto,
+  CreditAllowanceLeftQueryDto,
+  ListCreditAllowancesQueryDto,
+  UpdateCreditAllowanceDto,
+  RevokeCreditAllowanceDto,
   MoveBillingOwnerDto,
   RecheckOrderDto,
   CancelOrderDto,
@@ -23,6 +31,7 @@ import {
   PricePreviewDto,
   UpdatePricingSettingsDto,
   TallyBringInDto,
+  ClaimTagDto,
 } from './dto/order.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { holdsAnyPermission, PermissionsGuard } from '../../common/guards/permissions.guard';
@@ -46,7 +55,16 @@ export class OrdersController {
     private readonly counterSales: CounterSalesService,
     private readonly priceHold: OrderPriceHoldService,
     private readonly tallyBringInService: TallyBringInService,
+    private readonly allowances: CreditAllowanceService,
+    private readonly claims: OrderClaimsService,
   ) {}
+
+  /** Re-saving or selling a draft edits an order, prices and discount included: creating or selling alone does not reach it. */
+  private assertMayEditDraft(user: RequestUser, orderId?: string) {
+    if (orderId && !holdsAnyPermission(user.permissions, [PERMISSIONS.ORDER_UPDATE])) {
+      throw new ForbiddenException({ error: 'AUTH_INSUFFICIENT_PERMISSIONS', message: `Editing an order requires permission [${PERMISSIONS.ORDER_UPDATE}]` });
+    }
+  }
 
   // List sales orders with status filters (paginated)
   @Get()
@@ -64,14 +82,11 @@ export class OrdersController {
     @CompanyId() companyId: string,
     @Body() dto: CreateOrderDto,
   ) {
-    // Re-saving a draft edits an order, prices and discount included: order:create alone does not reach it
-    if (dto.orderId && !holdsAnyPermission(user.permissions, [PERMISSIONS.ORDER_UPDATE])) {
-      throw new ForbiddenException({ error: 'AUTH_INSUFFICIENT_PERMISSIONS', message: `Editing an order requires permission [${PERMISSIONS.ORDER_UPDATE}]` });
-    }
+    this.assertMayEditDraft(user, dto.orderId);
     return this.ordersService.createOrder(actorOf(user), token, companyId, dto);
   }
 
-  // Instant walk-in counter cash sale
+  // Instant walk-in counter cash sale. With order.orderId a saved draft becomes the sale, which edits it
   @Post('counter-sale')
   @RequirePermissions(PERMISSIONS.ORDER_COUNTER_SALE)
   async counterSale(
@@ -80,6 +95,7 @@ export class OrdersController {
     @CompanyId() companyId: string,
     @Body() dto: CounterSaleDto,
   ) {
+    this.assertMayEditDraft(user, dto.order.orderId);
     return this.counterSales.counterSale(actorOf(user), token, companyId, dto);
   }
 
@@ -115,6 +131,35 @@ export class OrdersController {
   @RequirePermissions(PERMISSIONS.ORDER_CREDIT_OVERRIDE)
   async listCreditOverrides(@CompanyId() companyId: string, @Query() query: ListCreditOverridesQueryDto) {
     return this.workflow.listCreditOverrides(companyId, query);
+  }
+
+  // The supervisor's credit allowances (release 0.1.0, S2), page or cursor, newest first. The MD reads them with
+  // order:credit_allowance_view; the supervisor manages them with order:credit_override
+  @Get('credit-allowances')
+  @RequirePermissions(PERMISSIONS.ORDER_CREDIT_OVERRIDE, PERMISSIONS.ORDER_CREDIT_ALLOWANCE_VIEW)
+  async listCreditAllowances(@CompanyId() companyId: string, @Query() query: ListCreditAllowancesQueryDto) {
+    return this.allowances.list(companyId, query);
+  }
+
+  // Order entry's preview: what the customer's allowance has left today (0 with none, or no credit facility)
+  @Get('credit-allowances/left')
+  @RequirePermissions(PERMISSIONS.ORDER_CREATE)
+  async creditAllowanceLeft(@CompanyId() companyId: string, @Query() query: CreditAllowanceLeftQueryDto) {
+    return this.allowances.left(companyId, query.customerId);
+  }
+
+  // The amount a day, or a standing allowance's last day, with a reason
+  @Put('credit-allowances/:id')
+  @RequirePermissions(PERMISSIONS.ORDER_CREDIT_OVERRIDE)
+  async changeCreditAllowance(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Body() dto: UpdateCreditAllowanceDto) {
+    return this.allowances.change(actorOf(user), companyId, id, dto);
+  }
+
+  @Post('credit-allowances/:id/revoke')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.ORDER_CREDIT_OVERRIDE)
+  async revokeCreditAllowance(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Body() dto: RevokeCreditAllowanceDto) {
+    return this.allowances.revoke(actorOf(user), companyId, id, dto);
   }
 
   // Order entry's live price check (no writes); cost only with pricing:cost_view
@@ -162,6 +207,84 @@ export class OrdersController {
     @Body() dto: AdjustOrderDto,
   ) {
     return this.ordersService.adjustOrder(actorOf(user), token, companyId, id, dto);
+  }
+
+  // The discrepancy queue on a wrong batch (release 0.1.0 A7, D-B6): take the batch the godown picked (refused when expired; a
+  // short one needs shelfNote and goes to price approval), or have the line picked again. Both resubmit the order as an edit
+  @Post(':id/lines/:lineId/use-picked-batch')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.ORDER_UPDATE)
+  async usePickedBatch(
+    @CurrentUser() user: RequestUser,
+    @AccessToken() token: string,
+    @CompanyId() companyId: string,
+    @Param('id', SafeIdPipe) id: string,
+    @Param('lineId', SafeIdPipe) lineId: string,
+    @Body() dto: UsePickedBatchDto,
+  ) {
+    return this.ordersService.usePickedBatch(actorOf(user), token, companyId, id, lineId, dto);
+  }
+
+  @Post(':id/lines/:lineId/pick-again')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.ORDER_UPDATE)
+  async pickAgain(
+    @CurrentUser() user: RequestUser,
+    @AccessToken() token: string,
+    @CompanyId() companyId: string,
+    @Param('id', SafeIdPipe) id: string,
+    @Param('lineId', SafeIdPipe) lineId: string,
+  ) {
+    return this.ordersService.pickAgain(actorOf(user), token, companyId, id, lineId);
+  }
+
+  // Claim tags on an invoiced sale (release 0.1.0 A10): the whole sale or one line, tagged again to change, DELETE to untag. Audited
+  // on the order (CLAIM_TAGGED, CLAIM_UNTAGGED); an order that is not invoiced is refused (409 ORDER_NOT_INVOICED)
+  @Post(':id/claim')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.ORDER_CLAIM_TAG)
+  async tagClaim(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Body() dto: ClaimTagDto) {
+    return this.claims.tag(actorOf(user), companyId, id, null, dto);
+  }
+
+  @Delete(':id/claim')
+  @RequirePermissions(PERMISSIONS.ORDER_CLAIM_TAG)
+  async untagClaim(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string) {
+    return this.claims.untag(actorOf(user), companyId, id, null);
+  }
+
+  @Post(':id/lines/:lineId/claim')
+  @HttpCode(HttpStatus.OK)
+  @RequirePermissions(PERMISSIONS.ORDER_CLAIM_TAG)
+  async tagLineClaim(
+    @CurrentUser() user: RequestUser,
+    @CompanyId() companyId: string,
+    @Param('id', SafeIdPipe) id: string,
+    @Param('lineId', SafeIdPipe) lineId: string,
+    @Body() dto: ClaimTagDto,
+  ) {
+    return this.claims.tag(actorOf(user), companyId, id, lineId, dto);
+  }
+
+  @Delete(':id/lines/:lineId/claim')
+  @RequirePermissions(PERMISSIONS.ORDER_CLAIM_TAG)
+  async untagLineClaim(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Param('lineId', SafeIdPipe) lineId: string) {
+    return this.claims.untag(actorOf(user), companyId, id, lineId);
+  }
+
+  // The same prefill for the whole sale, in one call across every line (the brand only when all lines share one). No cost
+  @Get(':id/claim-suggestion')
+  @RequirePermissions(PERMISSIONS.ORDER_CLAIM_TAG)
+  async wholeClaimSuggestion(@CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string) {
+    return this.claims.wholeSuggestion(companyId, id);
+  }
+
+  // The supplier and brand prefill for a line's tag: the lots it was sold from, back through transfers and returns to their
+  // receiving notes' suppliers; several suppliers give a list. No cost
+  @Get(':id/lines/:lineId/claim-suggestion')
+  @RequirePermissions(PERMISSIONS.ORDER_CLAIM_TAG)
+  async claimSuggestion(@CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Param('lineId', SafeIdPipe) lineId: string) {
+    return this.claims.suggestion(companyId, id, lineId);
   }
 
   @Post(':id/counter-complete')
@@ -228,10 +351,11 @@ export class OrdersController {
     return this.priceHold.reject(actorOf(user), companyId, id, dto);
   }
 
+  // With `allowance { kind, amount, endDate? }` the supervisor also gives the customer an allowance (release 0.1.0, S2)
   @Post(':id/credit/approve')
   @HttpCode(HttpStatus.OK)
   @RequirePermissions(PERMISSIONS.ORDER_CREDIT_OVERRIDE)
-  async approveCredit(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Body() dto: CreditDecisionDto) {
+  async approveCredit(@CurrentUser() user: RequestUser, @CompanyId() companyId: string, @Param('id', SafeIdPipe) id: string, @Body() dto: CreditApprovalDto) {
     return this.workflow.approveCredit(actorOf(user), companyId, id, dto);
   }
 

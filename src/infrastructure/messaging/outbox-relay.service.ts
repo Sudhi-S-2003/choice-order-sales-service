@@ -89,11 +89,11 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     const events = await this.prisma.$queryRaw<ClaimedEvent[]>`
       UPDATE outbox_events
          SET attempts = attempts + 1,
-             "nextAttemptAt" = (now() AT TIME ZONE 'UTC') + (${LEASE_SECONDS}::int * interval '1 second')
+             "nextAttemptAt" = now() + (${LEASE_SECONDS}::int * interval '1 second')
        WHERE id IN (
          SELECT o.id FROM outbox_events o
           WHERE o."publishedAt" IS NULL
-            AND o."nextAttemptAt" <= now() AT TIME ZONE 'UTC'
+            AND o."nextAttemptAt" <= now()
             AND NOT EXISTS (
               SELECT 1 FROM outbox_events earlier
                WHERE earlier.topic = o.topic

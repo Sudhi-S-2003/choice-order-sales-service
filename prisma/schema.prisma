@@ -42,11 +42,14 @@ enum CreditStatus {
   OVERRIDDEN
 }
 
+// WRONG_BRAND: another product in the slot. WRONG_BATCH: the right product, another batch than the card's (release 0.1.0 A7,
+// D-B8); the line keeps what the godown picked (pickedBatchId) for "Use batch X"
 enum DiscrepancyReason {
   DAMAGED
   SHORTAGE
-  WRONG_BRAND_BATCH
+  WRONG_BRAND
   EXPIRED
+  WRONG_BATCH
 }
 
 enum SalesChannel {
@@ -64,7 +67,8 @@ enum OverrideStatus {
 
 // Where the price a line's rate is checked against came from
 enum PriceSource {
-  CUSTOMER
+  CUSTOMER // The customer's own price, typed
+  CUSTOMER_RULE // A percentage of the customer's, for the item or by a wider rule (P6e)
   LEVEL
   NONE
 }
@@ -92,23 +96,15 @@ enum DiscountReason {
   OTHER
 }
 
-/// INSTITUTIONAL, CASH_AND_CARRY, RETAIL and LULU are price lists. MRP is the item's MRP, not a list.
-enum PriceLevel {
-  INSTITUTIONAL
-  CASH_AND_CARRY
-  RETAIL
-  LULU
-  MRP
-}
 
 model SalesOrder {
-  id                     String           @id @default(uuid(7))
-  companyId              String           @default("CTL") // CTL or FS
+  id                     String               @id @default(uuid(7))
+  companyId              String               @default("CTL") // CTL or FS
   orderNo                String // Unique per company: each book numbers its own orders
-  invoiceNo              String?          @unique
-  channel                SalesChannel     @default(INSTITUTIONAL)
+  invoiceNo              String? // Unique per company (each book has its own series and GSTIN), see @@unique below
+  channel                SalesChannel         @default(INSTITUTIONAL)
   channelReason          String? // Why this order is not on the customer's own channel
-  seriesPrefix           String           @default("CW") // CW, CR, CLU, FW, FR, FLU
+  seriesPrefix           String               @default("CW") // CW, CR, CLU, FW, FR, FLU
   sisterCompany          String? // Buyer company when the customer is the sister's ledger
   customerId             String
   customerName           String
@@ -116,11 +112,11 @@ model SalesOrder {
   billingAgentId         String
   billingOwnerId         String?
   inventoryCheckerId     String?
-  priceLevel             PriceLevel
-  status                 OrderStatus      @default(DRAFT)
-  priority               OrderPriority    @default(STANDARD)
-  wantedBy               DateTime?        @db.Date
-  deliveryRequired       Boolean          @default(true)
+  priceLevel             String // The code of inventory's price level it was priced at, for the record (P6e)
+  status                 OrderStatus          @default(DRAFT)
+  priority               OrderPriority        @default(STANDARD)
+  wantedBy               DateTime?            @db.Date
+  deliveryRequired       Boolean              @default(true)
   deliveryTripId         String?
   // Snapshots for what screens and the audit trail name; logistics-dispatch-service owns the trip
   tripNumber             String?
@@ -129,61 +125,76 @@ model SalesOrder {
   // The trip's driver while the order is on it: driverId on the dispatch events and trip_driver_changed. Null off a trip
   tripDriverId           String?
   placeOfSupply          String
-  isInterState           Boolean          @default(false)
-  subtotal               Decimal          @db.Decimal(12, 2)
-  cgstAmount             Decimal          @db.Decimal(12, 2)
-  sgstAmount             Decimal          @db.Decimal(12, 2)
-  igstAmount             Decimal          @db.Decimal(12, 2)
-  extraCharges           Decimal          @default(0) @db.Decimal(10, 2)
+  isInterState           Boolean              @default(false)
+  subtotal               Decimal              @db.Decimal(12, 2)
+  cgstAmount             Decimal              @db.Decimal(12, 2)
+  sgstAmount             Decimal              @db.Decimal(12, 2)
+  igstAmount             Decimal              @db.Decimal(12, 2)
+  extraCharges           Decimal              @default(0) @db.Decimal(10, 2)
   // One invoice discount after tax: GST stays on the full taxable value, and grandTotal already includes it
-  discountAmount         Decimal          @default(0) @db.Decimal(12, 2)
+  discountAmount         Decimal              @default(0) @db.Decimal(12, 2)
   discountReason         DiscountReason?
   discountNote           String?
-  roundOff               Decimal          @default(0) @db.Decimal(6, 2)
-  grandTotal             Decimal          @db.Decimal(12, 2)
+  roundOff               Decimal              @default(0) @db.Decimal(6, 2)
+  grandTotal             Decimal              @db.Decimal(12, 2)
   // Why the order needs the supervisor. Wording billing may read: never a cost
-  priceHoldReasons       String[]         @default([])
-  // The supervisor's approval: { by, at, note, lines: [{ itemId, rate }], discount }
+  priceHoldReasons       String[]             @default([])
+  // The supervisor's approval: { by, at, note, lines: [{ itemId, rate }], discount, shortShelf: [{ orderItemId, batchId }] }
   priceApproval          Json?
+  // The customer's minimum shelf life in days when the order was last submitted or saved (release 0.1.0 A7): the godown skips
+  // batches with fewer days left, unless the line chose one and the supervisor approved it. 0: no minimum
+  minShelfLifeDays       Int                  @default(0)
   paymentMode            String?
   paymentReference       String?
-  amountReceived         Decimal          @default(0) @db.Decimal(12, 2)
-  creditAmount           Decimal          @default(0) @db.Decimal(12, 2)
+  amountReceived         Decimal              @default(0) @db.Decimal(12, 2)
+  creditAmount           Decimal              @default(0) @db.Decimal(12, 2)
   creditStatus           CreditStatus?
   creditReasons          Json?
   creditRequestNote      String?
-  creditOverrideApproved Boolean          @default(false)
+  creditOverrideApproved Boolean              @default(false)
   creditOverrideBy       String?
   creditOverrideNote     String?
-  creditApprovedAmount   Decimal?         @db.Decimal(12, 2)
+  creditApprovedAmount   Decimal?             @db.Decimal(12, 2)
+  // Passed under the supervisor's allowance (release 0.1.0, S2): the allowance last used and the bill's credit it covers, up to
+  // this amount. Not an override: a pass never sets creditOverrideApproved or creditOverrideBy. What each use counted is in
+  // credit_allowance_uses
+  creditAllowanceId      String?
+  creditAllowanceAmount  Decimal              @default(0) @db.Decimal(12, 2)
   // Counter checkout (receipt minted by customer-receivables-service)
   receiptId              String?
   receiptNo              String?
   paymentComponents      Json?
-  cashTendered           Decimal?         @db.Decimal(12, 2)
-  changeReturned         Decimal?         @db.Decimal(12, 2)
-  completedAt            DateTime?
+  cashTendered           Decimal?             @db.Decimal(12, 2)
+  changeReturned         Decimal?             @db.Decimal(12, 2)
+  completedAt            DateTime?            @db.Timestamptz(3)
   completedBy            String? // Who took the counter payment
   // First release or counter completion. An order with this set is a supply, whatever truck it is on now
-  releasedAt             DateTime?
-  invoicedAt             DateTime?
-  dueDate                DateTime?        @db.Date
+  releasedAt             DateTime?            @db.Timestamptz(3)
+  // The trail's own stamps, written with its entries (OrderLifecycleService.audit): the first SUBMITTED and the last VERIFIED. A
+  // recheck verified again moves verifiedAt; an order submitted again after a rejection keeps its first submittedAt
+  submittedAt            DateTime?            @db.Timestamptz(3)
+  verifiedAt             DateTime?            @db.Timestamptz(3)
+  invoicedAt             DateTime?            @db.Timestamptz(3)
+  // The invoice's business date (P9, D-T4): set with invoicedAt, once, in the business zone (the document_minted event's
+  // invoiceDate when compliance numbers the invoice). The views, the sales register and Tally read it; never worked out again
+  invoiceDate            DateTime?            @db.Date
+  dueDate                DateTime?            @db.Date
   podPhotoUrl            String?
   podReceiverName        String?
   podNotes               String?
   podGeo                 String?
   deliveredByDriverId    String?
-  deliveredAt            DateTime?
+  deliveredAt            DateTime?            @db.Timestamptz(3)
   discrepancyNote        String?
-  discrepancyFlaggedAt   DateTime?
+  discrepancyFlaggedAt   DateTime?            @db.Timestamptz(3)
   // Every reason the godown flagged on this order, kept after billing edits the lines
-  discrepancyReasons     DiscrepancyReason[] @default([])
+  discrepancyReasons     DiscrepancyReason[]  @default([])
   recheckReason          String?
   recheckRequestedBy     String?
-  recheckRequestedAt     DateTime?
-  revokedAt              DateTime?
+  recheckRequestedAt     DateTime?            @db.Timestamptz(3)
+  revokedAt              DateTime?            @db.Timestamptz(3)
   cancelReason           String?
-  cancelledAt            DateTime?
+  cancelledAt            DateTime?            @db.Timestamptz(3)
   einvoice               Json?
   ewayBill               Json?
   sourceDocumentId       String? // The document this order was created from; repeats return this order
@@ -192,29 +203,37 @@ model SalesOrder {
   sourceRequestId        String?
   tallyMasterId          Int?
   tallyVoucherNo         String?
-  tallyBroughtInAt       DateTime?
+  tallyBroughtInAt       DateTime?            @db.Timestamptz(3)
   tallyBroughtInBy       String?
   items                  OrderItem[]
   auditLogs              OrderAuditLog[]
   creditOverrides        CreditOverride[]
-  createdAt              DateTime         @default(now())
-  updatedAt              DateTime         @updatedAt
+  creditAllowanceUses    CreditAllowanceUse[]
+  checks                 OrderCheck[]
+  // Claim tags (release 0.1.0 A10): at most one for the whole sale and one per line
+  claims                 OrderClaim[]
+  createdAt              DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt              DateTime             @updatedAt @db.Timestamptz(3)
 
   @@unique([companyId, orderNo])
+  @@unique([companyId, invoiceNo])
   // NULLs are distinct, so ordinary orders are unaffected
   @@unique([companyId, sourceDocumentId])
   @@unique([companyId, sourceRequestId]) // A repeated bring-in step returns this order
   @@index([companyId, createdAt(sort: Desc), id(sort: Desc)]) // Order list, page or cursor (AGENT.md §3.3)
-  @@index([companyId, status, createdAt(sort: Desc)])
-  @@index([companyId, status, deliveredAt(sort: Desc)])
-  @@index([companyId, deliveryRequired, status, createdAt(sort: Desc)])
-  @@index([companyId, customerId, createdAt(sort: Desc)])
-  @@index([companyId, customerId, invoicedAt(sort: Desc)]) // A customer's invoices: the running ledger (v_customer_invoices)
-  @@index([companyId, priority, createdAt(sort: Desc)])
-  @@index([companyId, channel, createdAt(sort: Desc)])
-  @@index([companyId, paymentMode, createdAt(sort: Desc)])
+  // Each list index ends with the id, its order (AGENT.md §3.3): a page is one range of it, however many orders share the moment
+  @@index([companyId, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, status, deliveredAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, deliveryRequired, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, customerId, createdAt(sort: Desc), id(sort: Desc)])
+  // A customer's invoices: the running ledger (v_customer_invoices). In the init's hand-kept part: those not yet settled alone
+  // (sales_orders_unsettled_invoices_idx), and those that can take a credit note, newest first (sales_orders_customer_invoices_idx)
+  @@index([companyId, customerId, invoicedAt(sort: Desc)])
+  @@index([companyId, priority, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, channel, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, paymentMode, createdAt(sort: Desc), id(sort: Desc)])
   // Sales register ranges, and tally-sync's v_tally_sales scan (ORDER BY at, doc_id: this index read backwards)
-  @@index([companyId, invoicedAt(sort: Desc)])
+  @@index([companyId, invoicedAt(sort: Desc), id(sort: Desc)])
   // The order list sorted by invoicedAt pages by keyset with nulls last (not invoiced yet): ("companyId", "invoicedAt" DESC
   // NULLS LAST, "id" DESC), created in the init migration's hand-kept part. Prisma 5 cannot declare NULLS
   // LAST: edit its DROP INDEX out of any migration `prisma migrate dev` generates. The plain index above stays for the scan,
@@ -222,13 +241,18 @@ model SalesOrder {
   @@index([companyId, channel, invoicedAt(sort: Desc)]) // Sales register by channel
   // Dashboard: deliveries in a period. The order list sorted by deliveredAt, which lists delivered orders only, page or cursor
   @@index([companyId, deliveredAt(sort: Desc), id(sort: Desc)])
-  // GET /orders?driverId=: the orders a driver delivered, and those on the trip they drive now
-  @@index([companyId, deliveredByDriverId, deliveredAt(sort: Desc)])
+  // GET /orders?driverId=: the orders a driver delivered, by delivery and by creation. Those not yet delivered on the trip they drive:
+  // ("companyId", "tripDriverId", "createdAt" DESC, "id" DESC) WHERE "deliveredByDriverId" IS NULL, in the init's hand-kept part
+  @@index([companyId, deliveredByDriverId, deliveredAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, deliveredByDriverId, createdAt(sort: Desc), id(sort: Desc)])
   @@index([companyId, tripDriverId])
-  // Counter receipts, page or cursor. completedAt is never null on a receipt (complete() sets it with receiptNo), so the list
-  // sorts it as not nullable and asks completedAt IS NOT NULL: this plain index serves it, skipping the orders never completed
+  // Completed counter sales by time. The counter receipts (GET /orders/receipts) have their own indexes, of the orders with a receipt
+  // number only, in the init's hand-kept part: alone, and by customer, payment mode and channel
   @@index([companyId, completedAt(sort: Desc), id(sort: Desc)])
   @@index([companyId, deliveryTripId])
+  // Analytics' stage times: the orders verified, and first released, in a period (v_analytics_orders verified_at, released_at)
+  @@index([companyId, verifiedAt, id])
+  @@index([companyId, releasedAt, id])
   @@index([sisterCompany, invoicedAt(sort: Desc)])
   @@index([orderNo(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_order_no_trgm")
   @@index([invoiceNo(ops: raw("gin_trgm_ops"))], type: Gin, map: "sales_orders_invoice_no_trgm")
@@ -248,12 +272,18 @@ model OrderItem {
   hsnCode           String?
   batchId           String?
   godownId          String
+  // The batch billing chose for the line (release 0.1.0 A7): the godown takes it first, then tops up from the next-earliest. A
+  // batch with fewer days left than the customer's minimum needs shelfNote and the supervisor's approval (priceApproval.shortShelf)
+  chosenBatchId     String?
+  shelfNote         String?
   requestedQty      Decimal            @db.Decimal(12, 3)
   verifiedQty       Decimal?           @db.Decimal(12, 3)
-  unitPrice         Decimal            @db.Decimal(10, 2)
+  // Up to 4 decimals; a line's taxable value is its quantity x this, rounded to the paisa (gst-calc.util.ts)
+  unitPrice         Decimal            @db.Decimal(14, 4)
   // The price that applied when the line was priced, and billing's reason for a different rate
-  listPrice         Decimal?           @db.Decimal(10, 2)
+  listPrice         Decimal?           @db.Decimal(14, 4)
   priceSource       PriceSource        @default(NONE)
+  priceLabel        String? // Where listPrice came from, in words: "Cash & Carry + 5%", "Lulu (S)" (P6e)
   rateReason        RateReason?
   rateNote          String?
   gstRate           Decimal            @db.Decimal(5, 2)
@@ -265,11 +295,31 @@ model OrderItem {
   isDiscrepancy     Boolean            @default(false)
   discrepancyReason DiscrepancyReason?
   discrepancyNotes  String?
+  // What the godown picked on a WRONG_BATCH discrepancy (the discrepancy event's entry), for "Use batch X". Cleared with the flag
+  pickedBatchId     String?
+  pickedBatchNumber String?
+  pickedLot         Int?
   reservedQty       Decimal            @default(0) @db.Decimal(12, 3)
   loaded            Boolean            @default(false)
+  // The line's claim tag (A10), if any
+  claim             OrderClaim?
 
   @@index([orderId])
   @@map("order_items")
+}
+
+/// Who has checked an order's pick (verified or flagged it), once each: GET /orders?checkedBy=. The order's company and createdAt are
+/// copied, so that a person's orders are one range of the index however many others there are.
+model OrderCheck {
+  id        String // The order's id, which the list pages by
+  order     SalesOrder @relation(fields: [id], references: [id], onDelete: Cascade)
+  userId    String
+  companyId String
+  createdAt DateTime   @db.Timestamptz(3)
+
+  @@id([id, userId])
+  @@index([companyId, userId, createdAt(sort: Desc), id(sort: Desc)])
+  @@map("order_checks")
 }
 
 model OrderAuditLog {
@@ -281,11 +331,11 @@ model OrderAuditLog {
   actorId    String
   actorRole  String
   note       String?
-  timestamp  DateTime    @default(now())
+  timestamp  DateTime    @default(now()) @db.Timestamptz(3)
 
-  @@index([orderId, timestamp])
+  @@index([orderId, timestamp, id]) // GET /orders/:id/audit, page or cursor
   @@index([timestamp, id]) // The activity feed reads v_analytics_order_trail by (at, entry_id); read backwards, the desk overview's recent activity
-  @@index([actorId, timestamp]) // GET /orders?checkedBy=: the pick checks a godown person wrote
+  @@index([actorId, timestamp]) // What a person did, by time
   @@map("order_audit_logs")
 }
 
@@ -303,14 +353,145 @@ model CreditOverride {
   status       OverrideStatus @default(PENDING)
   decidedBy    String?
   decisionNote String?
-  decidedAt    DateTime?
-  createdAt    DateTime       @default(now())
+  decidedAt    DateTime?      @db.Timestamptz(3)
+  createdAt    DateTime       @default(now()) @db.Timestamptz(3)
 
   @@index([companyId, status, createdAt, id]) // The queue, page or cursor
   @@index([companyId, status, decidedAt]) // Dashboard: overrides decided in a period
-  @@index([companyId, customerId, createdAt])
+  @@index([companyId, customerId, createdAt, id])
   @@index([orderId])
   @@map("credit_overrides")
+}
+
+enum CreditAllowanceKind {
+  TODAY
+  STANDING
+}
+
+// What is stored. Running today also needs the dates: a TODAY allowance ends with its start date, a STANDING one after its end
+// date. ENDED: a new allowance for the customer replaced it (D-C5); REVOKED: the supervisor ended it
+enum CreditAllowanceStatus {
+  ACTIVE
+  ENDED
+  REVOKED
+}
+
+enum CreditAllowanceUseKind {
+  USE
+  RETURN
+}
+
+// The supervisor's credit allowance (release 0.1.0, S2; choice-doc plans/0.1.0/S2-CREDIT.md 3.7): given while approving a credit
+// hold, it lets that customer's over-limit and overdue blocks pass up to amountPerDay a day, with no new approval. Stored here
+// because the deciding credit check is here: check, use and status change are one transaction. One ACTIVE allowance per
+// customer: a partial unique index on (companyId, customerId) WHERE status = 'ACTIVE', created in the init migration's hand-kept
+// part (Prisma 5 cannot declare it), also serves "the live allowance of this customer"
+model CreditAllowance {
+  id            String                @id @default(uuid(7))
+  companyId     String
+  customerId    String
+  customerName  String // Snapshot for the list, as on the order
+  kind          CreditAllowanceKind
+  amountPerDay  Decimal               @db.Decimal(12, 2)
+  startDate     DateTime              @db.Date // Indian business date it was given
+  endDate       DateTime?             @db.Date // TODAY: the start date. STANDING: the last day, null until revoked
+  status        CreditAllowanceStatus @default(ACTIVE)
+  sourceOrderId String // The bill approved when it was given: its first use, and where its later changes are audited
+  sourceOrderNo String
+  grantedBy     String
+  reason        String // The supervisor's note on that approval
+  changedBy     String?
+  changedAt     DateTime?             @db.Timestamptz(3)
+  changeReason  String?
+  revokedBy     String?
+  revokedAt     DateTime?             @db.Timestamptz(3)
+  revokeReason  String?
+  endedAt       DateTime?             @db.Timestamptz(3) // A new allowance for the customer replaced it
+  replacedById  String?
+  days          CreditAllowanceDay[]
+  uses          CreditAllowanceUse[]
+  createdAt     DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime              @updatedAt @db.Timestamptz(3)
+
+  // The list, page or cursor on (createdAt, id): all of a company's, one customer's, or by stored status
+  @@index([companyId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, customerId, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, status, createdAt(sort: Desc), id(sort: Desc)])
+  @@index([companyId, kind, createdAt(sort: Desc), id(sort: Desc)])
+  @@map("credit_allowances")
+}
+
+// What an allowance has passed on one Indian business day. Created on the day's first use; a use is the conditional update
+// used = used + x WHERE used + x <= amountPerDay, so two bills at once cannot overspend. A CHECK keeps used at or above 0
+model CreditAllowanceDay {
+  id           String          @id @default(uuid(7))
+  allowanceId  String
+  allowance    CreditAllowance @relation(fields: [allowanceId], references: [id], onDelete: Cascade)
+  businessDate DateTime        @db.Date
+  used         Decimal         @default(0) @db.Decimal(12, 2)
+
+  @@unique([allowanceId, businessDate])
+  @@map("credit_allowance_days")
+}
+
+// The log: what each order counted (USE) and gave back the same day (RETURN). One row per allowance, order, day and kind; a
+// second use or return the same day adds to it
+model CreditAllowanceUse {
+  id           String                 @id @default(uuid(7))
+  allowanceId  String
+  allowance    CreditAllowance        @relation(fields: [allowanceId], references: [id], onDelete: Cascade)
+  orderId      String
+  order        SalesOrder             @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  businessDate DateTime               @db.Date
+  amount       Decimal                @db.Decimal(12, 2)
+  kind         CreditAllowanceUseKind
+  actorId      String
+  at           DateTime               @default(now()) @db.Timestamptz(3)
+
+  @@unique([allowanceId, orderId, businessDate, kind])
+  @@index([orderId, businessDate]) // Same-day give-back, and the order detail
+  @@index([businessDate, id]) // Analytics' uses in a period (v_analytics_credit_allowance_uses business_date)
+  @@map("credit_allowance_uses")
+}
+
+// A claim tag on an invoiced sale (release 0.1.0 A10, S3-BUILD-CONTRACT.md 7.3): billing or the supervisor marks a sale, or one
+// line of it, as money to claim from the supplier or brand (a scheme, a loss on a short-dated lot). Untagging deletes the row.
+// v_order_claims gives analytics one row per tag. The tag never carries cost.
+model OrderClaim {
+  // The claim key, which is the tag's identity: the line's id for a line tag, "order:<orderId>" for a whole-sale tag (a CHECK in
+  // the hand-kept part). One tag per line and one per sale, by the key itself; v_order_claims exposes it as claim_key, the
+  // tiebreaker of Possible claims' live keyset (invoice_date, claim_key)
+  id             String     @id
+  orderId        String
+  order          SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItemId    String?    @unique
+  orderItem      OrderItem? @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  companyId      String
+  // The invoice's business date, copied from the order when it is tagged (only an invoiced sale can be): the report filters on
+  // it beside companyId, supplier and brand id, on this table's own indexes
+  invoiceDate    DateTime   @db.Date
+  brandId        String? // inventory's brand (v_item_taxa.taxon_id); what is filtered by
+  brand          String? // Its name when tagged
+  supplierId     String?
+  // The supplier's name when tagged (procurement's v_supplier_directory), kept with the tag
+  supplierName   String?
+  expectedAmount Decimal    @db.Decimal(12, 2)
+  note           String?
+  taggedBy       String
+  // The last tag or re-tag: the order view shows it, and Possible claims can list the tags made between two moments
+  taggedAt       DateTime   @db.Timestamptz(3)
+
+  @@index([orderId]) // The order view's tags: WHERE "orderId" = $1
+  @@index([companyId, taggedAt, id]) // Possible claims "tagged between": WHERE company_id = $1 AND tagged_at >= $2 AND tagged_at < $3 [AND (tagged_at, claim_key) > or < ($4, $5)] ORDER BY tagged_at, claim_key LIMIT n, and its totals
+  @@index([companyId, supplierId, taggedAt, id]) // Possible claims "tagged between" filtered by supplier (... AND supplier_id = $6), its keyset pages and totals
+  @@index([companyId, brandId, taggedAt, id]) // Possible claims "tagged between" filtered by brand (the brand and those merged into it, one read per id), its keyset pages and totals
+  @@index([companyId, invoiceDate, id]) // Possible claims by company and invoice dates, keyset on (invoice_date, claim_key)
+  @@index([companyId, supplierId, invoiceDate, id]) // Possible claims filtered by supplier, within the invoice dates, keyset on (invoice_date, claim_key)
+  @@index([companyId, brandId, invoiceDate, id]) // Possible claims filtered by brand (the brand and those merged into it, one read per id), within the invoice dates, keyset on (invoice_date, claim_key)
+  // Possible claims filtered by a supplier and a brand together, one read per brand id: company, supplier and brand by equality, the range in order
+  @@index([companyId, supplierId, brandId, invoiceDate, id])
+  @@index([companyId, supplierId, brandId, taggedAt, id])
+  @@map("order_claims")
 }
 
 // Price rules per company; this service owns them because it applies them. A missing row means the defaults.
@@ -323,7 +504,7 @@ model PricingSettings {
   discountLedger      String
   freightLedger       String
   updatedBy           String?
-  updatedAt           DateTime @updatedAt
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 
   @@map("pricing_settings")
 }
@@ -339,7 +520,7 @@ model SettingsAuditLog {
   actorRole String
   detail    String // "rateCutHoldPct: 5 → 4, discountLedger: Trade Discount → Discount Allowed"
   details   Json? // { entity, fields: [...], changes: [{ field, from, to }] }
-  timestamp DateTime @default(now())
+  timestamp DateTime @default(now()) @db.Timestamptz(3)
 
   @@index([timestamp, id]) // The activity feed reads oldest first from its cursor, by (at, entry_id)
   @@map("settings_audit_logs")
@@ -349,7 +530,7 @@ model SettingsAuditLog {
 model DocumentSequence {
   key       String   @id // e.g. ORD:CTL:2026
   lastValue Int      @default(0)
-  updatedAt DateTime @default(now()) @updatedAt
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3)
 
   @@map("document_sequences")
 }
@@ -364,10 +545,10 @@ model OutboxEvent {
   headers       Json?
   traceId       String?
   attempts      Int       @default(0)
-  nextAttemptAt DateTime  @default(now())
-  publishedAt   DateTime?
+  nextAttemptAt DateTime  @default(now()) @db.Timestamptz(3)
+  publishedAt   DateTime? @db.Timestamptz(3)
   lastErrorCode String?
-  createdAt     DateTime  @default(now())
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([publishedAt, nextAttemptAt])
   // The claim's "oldest unpublished event of this topic and key" check uses a partial index on (topic, key, seq) WHERE

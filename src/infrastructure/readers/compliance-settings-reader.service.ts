@@ -1,6 +1,8 @@
 import { Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Pool } from 'pg';
+// The pg-reader pattern (P9): dates as YYYY-MM-DD text, instants as Dates
+import './pg-types';
 import { CREDIT_RULES, ERROR_CODES, SELLER_STATE_CODE } from '../../common/constants/business.constants';
 
 export interface CreditRules {

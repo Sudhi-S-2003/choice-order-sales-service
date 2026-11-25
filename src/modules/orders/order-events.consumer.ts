@@ -7,6 +7,7 @@ import {
   ComplianceEnvelope,
   DocumentMintedPayload,
   EInvoiceCancelledPayload,
+  EwayBillCancelledPayload,
   OrderWorkflowService,
   InventoryVerifiedEvent,
   InventoryDiscrepancyEvent,
@@ -23,7 +24,7 @@ import {
  *  - choice.logistics.trip_released  -> ASSIGNED_TO_VEHICLE (invoice, e-invoice, e-way bill stamped)
  *  - choice.logistics.delivered      -> DELIVERED
  *  - choice.compliance.document_minted -> invoice number, document date, IRN and e-Way Bill number stamped
- *  - choice.compliance.einvoice_cancelled -> audit trail
+ *  - choice.compliance.einvoice_cancelled / eway_bill_cancelled -> audit trail, and cancelledAt on the order's copy
  *  - choice.logistics.trip_assigned / trip_load_checked / trip_started / stop_* -> LOADING,
  *    LOAD_CHECKED, OUT_FOR_DELIVERY, RETURNED_TO_DEPOT, back to VERIFIED, or trip re-link
  *  - choice.logistics.trip_driver_changed -> the trip's new driver on the orders still on it (tripDriverId). trip_assigned,
@@ -129,6 +130,9 @@ export class OrderEventsConsumer implements OnApplicationBootstrap, OnModuleDest
           break;
         case KAFKA_EVENTS.EINVOICE_CANCELLED:
           await this.workflow.handleEInvoiceCancelled(value as ComplianceEnvelope<EInvoiceCancelledPayload>);
+          break;
+        case KAFKA_EVENTS.EWAY_BILL_CANCELLED:
+          await this.workflow.handleEwayBillCancelled(value as ComplianceEnvelope<EwayBillCancelledPayload>);
           break;
         default:
           break;

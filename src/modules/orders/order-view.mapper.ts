@@ -1,10 +1,22 @@
-import { OrderAuditLog, OrderItem, OrderStatus, Prisma, SalesOrder } from '@prisma/client';
+import { OrderAuditLog, OrderClaim, OrderItem, OrderStatus, Prisma, SalesOrder } from '@prisma/client';
 import { EDITABLE_STATUSES } from '../../common/constants/business.constants';
+import { priceNumber } from '../../common/utils/customer-price.util';
 import { toNumber } from '../../common/utils/money.util';
-import { businessDate, formatDbDate } from '../../common/utils/date.util';
+import { businessDateOf, fromDbDate } from '../../common/utils/date.util';
 import { placeOfSupplyLabel } from '../../common/utils/gst-states.util';
+import { PriceApproval, shortShelfApproved } from './price-check';
 
 export type OrderWithItems = SalesOrder & { items: OrderItem[] };
+
+/** What clears a line's godown flag, and with it what the godown picked on a wrong batch (A7). */
+export const CLEAR_DISCREPANCY = {
+  isDiscrepancy: false,
+  discrepancyReason: null,
+  discrepancyNotes: null,
+  pickedBatchId: null,
+  pickedBatchNumber: null,
+  pickedLot: null,
+} satisfies Prisma.OrderItemUncheckedUpdateInput;
 
 const qty = (v: Prisma.Decimal | null) => (v === null ? null : Number(v.toFixed(3)));
 
@@ -31,8 +43,8 @@ export function collectable(o: Pick<SalesOrder, 'deliveryRequired' | 'paymentMod
  */
 export function isDeliveredLate(o: Pick<SalesOrder, 'deliveredAt' | 'wantedBy'>): boolean | null {
   if (!o.deliveredAt) return null;
-  const wantedBy = formatDbDate(o.wantedBy);
-  return wantedBy !== null && businessDate(o.deliveredAt) > wantedBy;
+  const wantedBy = fromDbDate(o.wantedBy);
+  return wantedBy !== null && businessDateOf(o.deliveredAt) > wantedBy;
 }
 
 /** A staff member named as the audit trail names them: null when there is no id or the staff directory has no name for it. */
@@ -53,9 +65,10 @@ export function toItemView(i: OrderItem) {
     batchId: i.batchId,
     requestedQty: qty(i.requestedQty),
     verifiedQty: qty(i.verifiedQty),
-    unitPrice: toNumber(i.unitPrice),
-    listPrice: i.listPrice === null ? null : toNumber(i.listPrice),
+    unitPrice: priceNumber(i.unitPrice),
+    listPrice: i.listPrice === null ? null : priceNumber(i.listPrice),
     priceSource: i.priceSource,
+    priceLabel: i.priceLabel,
     rateReason: i.rateReason,
     rateNote: i.rateNote,
     gstRate: toNumber(i.gstRate),
@@ -68,9 +81,18 @@ export function toItemView(i: OrderItem) {
     isDiscrepancy: i.isDiscrepancy,
     discrepancyReason: i.discrepancyReason,
     discrepancyNotes: i.discrepancyNotes,
+    // A WRONG_BATCH discrepancy: what the godown picked, offered as "Use batch X" (A7)
+    pickedBatch: i.pickedBatchId ? { batchId: i.pickedBatchId, batchNumber: i.pickedBatchNumber, lot: i.pickedLot, label: pickedLabel(i) } : null,
+    // The batch chosen for the line and the reason a short one was sold anyway (A7)
+    chosenBatchId: i.chosenBatchId,
+    shelfNote: i.shelfNote,
     loaded: i.loaded,
   };
 }
+
+/** "B-125", or "B-125 (lot 2)" for a later lot, as batch-cost.ts names a batch. */
+const pickedLabel = (i: Pick<OrderItem, 'pickedBatchNumber' | 'pickedLot'>) =>
+  i.pickedBatchNumber ? ((i.pickedLot ?? 1) > 1 ? `${i.pickedBatchNumber} (lot ${i.pickedLot})` : i.pickedBatchNumber) : null;
 
 function derivedFields(o: SalesOrder) {
   return {
@@ -88,6 +110,8 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
     orderNo: o.orderNo,
     invoiceNo: o.invoiceNo,
     invoicedAt: o.invoicedAt?.toISOString() ?? null,
+    // The invoice's business date (P9), stored with invoicedAt: what the invoice, the sales register and Tally show
+    invoiceDate: fromDbDate(o.invoiceDate),
     channel: o.channel,
     channelReason: o.channelReason,
     seriesPrefix: o.seriesPrefix,
@@ -98,7 +122,7 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
     priority: o.priority,
     paymentMode: o.paymentMode,
     deliveryRequired: o.deliveryRequired,
-    wantedBy: formatDbDate(o.wantedBy),
+    wantedBy: fromDbDate(o.wantedBy),
     discountAmount: toNumber(o.discountAmount),
     grandTotal: toNumber(o.grandTotal),
     amountReceived: toNumber(o.amountReceived),
@@ -107,6 +131,9 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
     creditStatus: o.creditStatus,
     creditReasons: o.creditReasons ?? [],
     creditRequestNote: o.creditRequestNote,
+    // Passed under the supervisor's allowance (not an override): the allowance, and the credit it covers up to
+    creditAllowanceId: o.creditAllowanceId,
+    creditAllowanceAmount: toNumber(o.creditAllowanceAmount),
     discrepancyNote: o.discrepancyNote,
     discrepancyReasons: o.discrepancyReasons,
     recheckReason: o.recheckReason,
@@ -129,7 +156,42 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
   };
 }
 
-export function toOrderView(o: OrderWithItems) {
+/**
+ * The claim key, which is the tag's identity (order_claims.id, v_order_claims.claim_key): the line's id for a line tag,
+ * "order:<orderId>" for a whole-sale tag. One tag per line and one per sale, by the key itself.
+ */
+export const claimKey = (orderId: string, orderItemId: string | null) => orderItemId ?? `order:${orderId}`;
+
+/** A claim tag as the order view carries it (S3-BUILD-CONTRACT.md 7.3). No cost. */
+export function toClaimView(c: OrderClaim) {
+  return {
+    brandId: c.brandId,
+    brand: c.brand,
+    supplierId: c.supplierId,
+    supplierName: c.supplierName,
+    expectedAmount: toNumber(c.expectedAmount),
+    note: c.note,
+    by: c.taggedBy,
+    at: c.taggedAt.toISOString(),
+  };
+}
+
+export type ClaimView = ReturnType<typeof toClaimView>;
+
+/**
+ * An invoiced sale: numbered, invoiced on a business date, released on a trip or completed at the counter (releasedAt), and not
+ * cancelled. An invoice minted early (POST /orders/:id/mint-invoice) is not a sale until it is released.
+ */
+export function isInvoicedSale(o: Pick<SalesOrder, 'invoiceNo' | 'invoiceDate' | 'releasedAt' | 'status'>): boolean {
+  return !!o.invoiceNo && !!o.invoiceDate && !!o.releasedAt && o.status !== OrderStatus.CANCELLED;
+}
+
+/** The order as GET /orders/:id gives it. claims: the order's claim tags (A10), a whole-sale tag on the order, a line's on the line. */
+export function toOrderView(o: OrderWithItems, claims: OrderClaim[] = []) {
+  const claimOf = (orderItemId: string | null) => {
+    const c = claims.find((x) => x.orderItemId === orderItemId);
+    return c ? toClaimView(c) : null;
+  };
   return {
     id: o.id,
     companyId: o.companyId,
@@ -149,7 +211,7 @@ export function toOrderView(o: OrderWithItems) {
     priceLevel: o.priceLevel,
     status: o.status,
     priority: o.priority,
-    wantedBy: formatDbDate(o.wantedBy),
+    wantedBy: fromDbDate(o.wantedBy),
     deliveryRequired: o.deliveryRequired,
     deliveryTripId: o.deliveryTripId,
     tripNumber: o.tripNumber,
@@ -171,6 +233,8 @@ export function toOrderView(o: OrderWithItems) {
     grandTotal: toNumber(o.grandTotal),
     priceHoldReasons: o.priceHoldReasons,
     priceApproval: o.priceApproval,
+    // The customer's minimum shelf life the order was submitted with (A7); 0: none
+    minShelfLifeDays: o.minShelfLifeDays,
     paymentMode: o.paymentMode,
     paymentReference: o.paymentReference,
     amountReceived: toNumber(o.amountReceived),
@@ -182,9 +246,14 @@ export function toOrderView(o: OrderWithItems) {
     creditOverrideBy: o.creditOverrideBy,
     creditOverrideNote: o.creditOverrideNote,
     creditApprovedAmount: o.creditApprovedAmount === null ? null : toNumber(o.creditApprovedAmount),
+    // Passed under the supervisor's allowance (not an override): the allowance, and the credit it covers up to
+    creditAllowanceId: o.creditAllowanceId,
+    creditAllowanceAmount: toNumber(o.creditAllowanceAmount),
     receiptNo: o.receiptNo,
     invoicedAt: o.invoicedAt?.toISOString() ?? null,
-    dueDate: formatDbDate(o.dueDate),
+    // The invoice's business date (P9), stored with invoicedAt: what the invoice, the sales register and Tally show
+    invoiceDate: fromDbDate(o.invoiceDate),
+    dueDate: fromDbDate(o.dueDate),
     discrepancyNote: o.discrepancyNote,
     discrepancyFlaggedAt: o.discrepancyFlaggedAt?.toISOString() ?? null,
     discrepancyReasons: o.discrepancyReasons,
@@ -205,15 +274,18 @@ export function toOrderView(o: OrderWithItems) {
       o.tallyMasterId == null
         ? null
         : { masterId: o.tallyMasterId, voucherNo: o.tallyVoucherNo, broughtInAt: o.tallyBroughtInAt?.toISOString() ?? null, broughtInBy: o.tallyBroughtInBy },
+    // The claim tag on the whole sale (A10), else null; each line carries its own
+    claim: claimOf(null),
     ...derivedFields(o),
-    items: o.items.map(toItemView),
+    items: o.items.map((i) => ({ ...toItemView(i), claim: claimOf(i.id) })),
     createdAt: o.createdAt.toISOString(),
     updatedAt: o.updatedAt.toISOString(),
   };
 }
 
 /**
- * Payload line list for lifecycle events consumed by inventory-godown-service.
+ * Payload line list for lifecycle events consumed by inventory-godown-service. chosenBatchId (A7): the batch chosen for the
+ * line, or null for earliest expiry.
  */
 export function eventItems(items: OrderItem[]) {
   return items.map((i) => ({
@@ -221,14 +293,17 @@ export function eventItems(items: OrderItem[]) {
     itemId: i.itemId,
     godownId: i.godownId,
     qty: qty(i.requestedQty),
+    chosenBatchId: i.chosenBatchId,
   }));
 }
 
 /**
  * What inventory-godown-service needs to reserve stock and write the picking card: placed, price_hold and credit_hold
- * all carry it. Never a cost.
+ * all carry it. Never a cost. A7: the customer's minimum shelf life (read at submit), and per line the chosen batch and whether
+ * the supervisor approved it although it is short (priceApproval.shortShelf), so allocation may take it.
  */
 export function reservationFields(o: OrderWithItems) {
+  const approval = o.priceApproval as Pick<PriceApproval, 'shortShelf'> | null;
   return {
     orderId: o.id,
     orderNo: o.orderNo,
@@ -236,11 +311,12 @@ export function reservationFields(o: OrderWithItems) {
     customerName: o.customerName,
     priority: o.priority,
     deliveryRequired: o.deliveryRequired,
-    wantedBy: o.wantedBy ? formatDbDate(o.wantedBy) : null,
+    wantedBy: o.wantedBy ? fromDbDate(o.wantedBy) : null,
     billingAgentId: o.billingAgentId,
     // Who is responsible at the billing stages: the handover moves this, never the clerk who raised it
     billingOwnerId: o.billingOwnerId ?? o.billingAgentId,
-    items: eventItems(o.items),
+    minShelfLifeDays: o.minShelfLifeDays,
+    items: eventItems(o.items).map((line) => ({ ...line, shortShelfApproved: shortShelfApproved(approval, line.orderItemId, line.chosenBatchId) })),
   };
 }
 

@@ -10,7 +10,11 @@ export const PERMISSIONS = {
   ORDER_UPDATE: 'order:update',
   ORDER_CANCEL: 'order:cancel',
   ORDER_CREDIT_OVERRIDE: 'order:credit_override',
+  // Read-only list of the supervisor's credit allowances (release 0.1.0, S2): the MD. order:credit_override reads and manages them
+  ORDER_CREDIT_ALLOWANCE_VIEW: 'order:credit_allowance_view',
   ORDER_COUNTER_SALE: 'order:counter_sale',
+  // Claim tags on invoiced sales and the supplier prefill (release 0.1.0 A10): billing and the supervisor
+  ORDER_CLAIM_TAG: 'order:claim_tag',
   INVENTORY_PICK_VERIFY: 'inventory:pick_verify',
   DISPATCH_GATE_CHECK: 'dispatch:gate_check',
   PRICING_VIEW: 'pricing:view',
