@@ -1,4 +1,5 @@
 import { Global, Module } from '@nestjs/common';
+import { SettingsSnapshotService } from '../settings/settings-snapshot.service';
 import { CustomerReaderService } from './customer-reader.service';
 import { LogisticsReaderService } from './logistics-reader.service';
 import { StaffReaderService } from './staff-reader.service';
@@ -11,7 +12,7 @@ import { ComplianceSettingsReaderService } from './compliance-settings-reader.se
  */
 @Global()
 @Module({
-  providers: [CustomerReaderService, LogisticsReaderService, StaffReaderService, InventoryReaderService, ProcurementReaderService, ComplianceSettingsReaderService],
-  exports: [CustomerReaderService, LogisticsReaderService, StaffReaderService, InventoryReaderService, ProcurementReaderService, ComplianceSettingsReaderService],
+  providers: [SettingsSnapshotService, CustomerReaderService, LogisticsReaderService, StaffReaderService, InventoryReaderService, ProcurementReaderService, ComplianceSettingsReaderService],
+  exports: [SettingsSnapshotService, CustomerReaderService, LogisticsReaderService, StaffReaderService, InventoryReaderService, ProcurementReaderService, ComplianceSettingsReaderService],
 })
 export class ReadersModule {}

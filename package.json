@@ -1,6 +1,6 @@
 {
   "name": "@choice-erp/order-sales-service",
-  "version": "0.0.1",
+  "version": "0.2.0",
   "private": true,
   "scripts": {
     "build": "nest build",
@@ -19,16 +19,23 @@
     "test:uuidv7": "ts-node test/uuidv7-check.ts",
     "test:reader-password": "ts-node test/reader-password-exercise.ts",
     "test:dates": "ts-node test/dates-exercise.ts",
-    "test:exercise": "npm run test:uuidv7 && npm run test:dates && npm run test:reader-password && npm run test:queries && npm run test:reader-views && ts-node test/exercise.ts && npm run test:price-golden",
+    "test:uuid-casts": "ts-node test/uuid-casts.ts",
+    "test:parked-events": "ts-node test/parked-events.ts",
+    "test:metrics": "ts-node test/metrics-exercise.ts",
+    "test:exercise": "npm run test:metrics && npm run test:parked-events && npm run test:uuid-casts && npm run test:uuidv7 && npm run test:dates && npm run test:reader-password && npm run test:queries && npm run test:reader-views && ts-node test/exercise.ts && npm run test:price-golden && npm run test:freight",
+    "test:settings-snapshot-db": "ts-node test/settings-snapshot-db.ts",
+    "test:settings-orders-db": "ts-node test/settings-orders-db.ts",
     "test:price-golden": "ts-node test/price-golden-exercise.ts",
+    "test:freight": "ts-node test/freight-gst-exercise.ts",
     "test:zones": "node test/run-zones.js",
     "test:allowance-db": "ts-node test/allowance-concurrency.ts",
     "test:draft-sale-db": "ts-node test/draft-sale-exercise.ts",
-    "test:claims-db": "ts-node test/claims-volume.ts",
-    "test:paging-db": "ts-node -T test/paging-volume.ts",
+    "test:sales-guards-db": "ts-node test/sales-guards-db.ts",
+    "test:invoice-numbers-db": "ts-node test/invoice-numbers-db.ts",
+    "test:index-plans-db": "ts-node test/index-plans-db.ts",
     "test:queries": "ts-node test/query-register.ts",
     "test:reader-views": "ts-node test/reader-views-exercise.ts",
-    "test": "jest"
+    "test": "npm run test:exercise"
   },
   "dependencies": {
     "@fastify/cookie": "^9.4.0",
@@ -58,13 +65,11 @@
   "devDependencies": {
     "@nestjs/cli": "^10.4.0",
     "@nestjs/schematics": "^10.1.4",
-    "@nestjs/testing": "^10.4.0",
     "@types/jsonwebtoken": "^9.0.6",
     "@types/node": "^22.5.0",
     "@types/pg": "^8.11.10",
     "pino-pretty": "^13.2.0",
     "prisma": "^5.19.0",
-    "source-map-support": "^0.5.21",
     "ts-node": "^10.9.2",
     "typescript": "^5.5.4"
   },

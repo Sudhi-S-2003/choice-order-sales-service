@@ -99,7 +99,7 @@ export class OrderClaimsService {
       if (!before || gone.count === 0) {
         throw new NotFoundException({
           error: ERROR_CODES.CLAIM_NOT_FOUND,
-          message: line ? `${line.itemName} on ${order.invoiceNo} has no claim tag.` : `${order.invoiceNo} has no claim tag on the whole sale.`,
+          message: line ? `${line.itemName} on ${order.invoiceNo ?? order.orderNo} has no claim tag.` : `${order.invoiceNo ?? order.orderNo} has no claim tag on the whole sale.`,
           details: { orderId: order.id, orderItemId: line?.id ?? null },
         });
       }
@@ -194,7 +194,7 @@ export class OrderClaimsService {
 
   /** The audit detail: what is tagged, how much, from whom. */
   private describe(order: OrderWithItems, line: OrderItem | null, c: OrderClaim): string {
-    const what = line ? `${line.itemName} on ${order.invoiceNo}` : `${order.invoiceNo} (whole sale)`;
+    const what = line ? `${line.itemName} on ${order.invoiceNo ?? order.orderNo}` : `${order.invoiceNo ?? order.orderNo} (whole sale)`;
     const from = [c.supplierName, c.brand].filter(Boolean).join(' / ') || 'supplier not named';
     return `${what}: ${formatInr(c.expectedAmount)} expected from ${from}${c.note ? `; ${c.note}` : ''}`;
   }

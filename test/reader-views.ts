@@ -14,8 +14,12 @@ interface Db {
 
 export const contractViewsSql = (): string => fs.readFileSync(path.join(__dirname, '..', 'prisma', 'sql', 'contract-views.sql'), 'utf8').replace(/\r/g, '');
 
-/** The statements, without comments: where each starts matters. */
-const statements = (sql: string) => sql.replace(/--[^\n]*/g, '');
+/**
+ * The statements, without comments or the text of string literals: where each starts matters. A literal is emptied, not
+ * removed, so a HINT that spells out a GRANT for the superuser to run is not read as a grant of this file. One pass, so a
+ * "--" inside a literal and an apostrophe inside a comment are each read for what they are.
+ */
+const statements = (sql: string) => sql.replace(/--[^\n]*|'(?:[^']|'')*'/g, (m) => (m.startsWith('--') ? '' : "''"));
 
 export function contractViews(sql: string): { role: string; views: string[] } {
   const code = statements(sql);

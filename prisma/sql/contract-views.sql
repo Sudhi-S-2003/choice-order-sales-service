@@ -10,6 +10,10 @@
 -- Dates and times (P9, choice-doc plans/DATES-AND-TIME.md): every instant column (*_at, at) is timestamptz; every business
 -- date (*_date, date) is a DATE. A business date a document has is stored and read as such; "today" and any other instant's
 -- business date come from business_time_zone(), the deployment's BUSINESS_TIME_ZONE, never from a zone written here.
+--
+-- Status and channel (0.2.0 step 5-15, Q16): a view filters on the stored enum (o.status IN (...)), never on a ::text cast of it,
+-- which no index or partial index can use. The text columns (status, channel) stay for readers; each view a reader filters by
+-- status or channel also has the raw *_key column, as v_dispatch_orders does.
 -- =============================================================================
 
 -- The business zone (P9, plans/DATES-AND-TIME.md section 12.2). A stub that refuses until scripts/set-business-zone.js replaces
@@ -29,6 +33,12 @@ END
 $$;
 
 -- New columns are appended: CREATE OR REPLACE VIEW cannot reorder existing ones.
+--
+-- Invoiced (0.2.0 piece 13): an order is invoiced when "invoicedAt" is set; its number comes with it or later (step 4-2). Every view here
+-- tests that state, never "invoiceNo" IS NOT NULL: from step 4 the number is Tally's and arrives later. The partial indexes behind the
+-- views (the init's hand-kept part) carry the same condition. One exception, by design (step 4-2): the sister-company inbox
+-- (v_sister_invoices and its lines) also waits for the seller's number, as its index does. v_gst_sales_invoices and v_gst_sales_lines, unread since 0.2.0 F18
+-- (compliance builds GSTR-1 and 3B from its own documents), were dropped in piece 13.
 
 -- Orders as logistics-dispatch-service sees them (staging pool, counter pickups, trip snapshots)
 CREATE OR REPLACE VIEW v_dispatch_orders AS
@@ -74,7 +84,17 @@ SELECT
   -- The raw enums, for a filter or an order: a text cast above cannot use an index (AGENT.md 3.5). Urgent sorts first
   o.status                 AS status_key,
   o.priority               AS priority_key,
-  o.channel                AS channel_key
+  o.channel                AS channel_key,
+  -- The Ship to (0.2.0 D2-52, appended): where the goods go when not the customer's address, null without one. compliance puts it
+  -- on the e-Invoice (ShipDtls), the e-Way Bill's "to" and the print, and third_party_delivery keeps place_of_supply on the
+  -- customer's state (IGST Act section 10(1)(b))
+  o."shipToName"           AS ship_to_name,
+  o."shipToAddress"        AS ship_to_address,
+  o."shipToCity"           AS ship_to_city,
+  o."shipToPincode"        AS ship_to_pincode,
+  o."shipToStateCode"      AS ship_to_state_code,
+  o."shipToGstin"          AS ship_to_gstin,
+  o."thirdPartyDelivery"   AS third_party_delivery
 FROM sales_orders o;
 
 -- Order lines for the security gate load checklist and for compliance-einvoice-service (IRP payload)
@@ -101,6 +121,8 @@ FROM order_items i;
 
 -- Invoices to the sister company (consumed by procurement-payables-service: Incoming on the buyer's desk).
 -- invoice_id is the seller's order id; invoice_date is the Indian business date of the invoice.
+-- With its number only (0.2.0 step 4-2): an invoice whose number Tally has not given yet waits here until document_minted stamps
+-- it, so the buyer never records a supplier bill without the seller's number
 CREATE OR REPLACE VIEW v_sister_invoices AS
 SELECT
   o.id                     AS invoice_id,
@@ -120,9 +142,10 @@ SELECT
   o."ewayBill" ->> 'vehicleNo' AS vehicle_no
 FROM sales_orders o
 WHERE o."sisterCompany" IS NOT NULL
+  AND o."invoicedAt" IS NOT NULL
   AND o."invoiceNo" IS NOT NULL
   -- Released goods only: a number minted during a release that failed must not reach the buyer's desk
-  AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
+  AND (o.status IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
 -- Lines of those invoices; qty is what the godown verified, else what was requested. rate has up to 4 decimals; the amounts (appended)
 -- are the invoice's own, so the buyer's book takes them to the paisa
@@ -146,65 +169,9 @@ SELECT
 FROM order_items i
 JOIN sales_orders o ON o.id = i."orderId"
 WHERE o."sisterCompany" IS NOT NULL
+  AND o."invoicedAt" IS NOT NULL
   AND o."invoiceNo" IS NOT NULL
-  AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
-
--- Sales invoices for GST preparation in compliance-einvoice-service. Released or completed orders only: a number
--- minted during a release that failed is not a supply. invoice_date is the Indian business date of the invoice; filter on
--- invoiced_at (timestamptz, appended last) with the business day's UTC range, so [companyId, invoicedAt] serves it.
-CREATE OR REPLACE VIEW v_gst_sales_invoices AS
-SELECT
-  o."companyId"            AS company_id,
-  o.id                     AS order_id,
-  o."invoiceNo"            AS invoice_no,
-  o."invoiceDate"          AS invoice_date,
-  o."customerName"         AS buyer_name,
-  o."customerGstin"        AS buyer_gstin,
-  o."placeOfSupply"        AS state_code,
-  o."isInterState"         AS is_inter_state,
-  o.channel::text          AS channel,
-  o.subtotal               AS taxable,
-  o."cgstAmount"           AS cgst,
-  o."sgstAmount"           AS sgst,
-  o."igstAmount"           AS igst,
-  o."extraCharges"         AS extra_charges,
-  o."roundOff"             AS round_off,
-  o."grandTotal"           AS grand_total,
-  o.status::text           AS status,
-  o."discountAmount"       AS discount_amount,
-  o."discountReason"::text AS discount_reason,
-  o."invoicedAt"           AS invoiced_at
-FROM sales_orders o
-WHERE o."invoiceNo" IS NOT NULL
-  AND o."invoicedAt" IS NOT NULL
-  AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
-
--- Lines of those invoices (HSN summary). qty is what the godown verified, else what was requested. Filter on invoiced_at, as above.
-CREATE OR REPLACE VIEW v_gst_sales_lines AS
-SELECT
-  o."companyId"            AS company_id,
-  o.id                     AS order_id,
-  o."invoiceNo"            AS invoice_no,
-  o."invoiceDate"          AS invoice_date,
-  o."customerGstin"        AS buyer_gstin,
-  o."placeOfSupply"        AS state_code,
-  o.channel::text          AS channel,
-  i.id                     AS line_id,
-  i."hsnCode"              AS hsn_code,
-  i.uom                    AS uom,
-  COALESCE(i."verifiedQty", i."requestedQty") AS qty,
-  i."gstRate"              AS gst_rate,
-  i."taxableAmount"        AS taxable,
-  i."cgstAmount"           AS cgst,
-  i."sgstAmount"           AS sgst,
-  i."igstAmount"           AS igst,
-  i."lineTotal"            AS line_total,
-  o."invoicedAt"           AS invoiced_at
-FROM order_items i
-JOIN sales_orders o ON o.id = i."orderId"
-WHERE o."invoiceNo" IS NOT NULL
-  AND o."invoicedAt" IS NOT NULL
-  AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
+  AND (o.status IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
 -- A customer's invoices for the running ledger (consumed by customer-receivables-service). Released or completed orders
 -- only, as above. invoiced_at is timestamptz.
@@ -222,10 +189,9 @@ SELECT
   o."deliveryRequired"     AS delivery_required,
   o.status::text           AS status
 FROM sales_orders o
-WHERE o."invoiceNo" IS NOT NULL
-  AND o."invoicedAt" IS NOT NULL
-  AND o.status::text <> 'CANCELLED'
-  AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
+WHERE o."invoicedAt" IS NOT NULL
+  AND o.status <> 'CANCELLED'
+  AND (o.status IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL);
 
 DO $$
 BEGIN
@@ -261,15 +227,16 @@ GRANT CONNECT ON DATABASE choice_order_db TO choice_order_reader;
 GRANT USAGE ON SCHEMA public TO choice_order_reader;
 GRANT EXECUTE ON FUNCTION business_time_zone() TO choice_order_reader;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM choice_order_reader;
-GRANT SELECT ON v_dispatch_orders, v_dispatch_order_lines, v_sister_invoices, v_sister_invoice_lines, v_gst_sales_invoices, v_gst_sales_lines, v_customer_invoices TO choice_order_reader;
+GRANT SELECT ON v_dispatch_orders, v_dispatch_order_lines, v_sister_invoices, v_sister_invoice_lines, v_customer_invoices TO choice_order_reader;
 
 -- =============================================================================
 -- analytics-reporting-service: dashboard, reports and activity. Same reader role. No cost anywhere in this service.
 -- invoiced_at, delivered_at, created_at and at are timestamptz; invoice_date is the invoice's stored business date (SalesOrder.invoiceDate).
 -- =============================================================================
 
--- Every order. `invoiced` is the demo's isInvoiced as GST preparation applies it: a number minted during a release that
--- failed is not a supply. Filter on invoiced_at, not invoice_date: only the former can use an index.
+-- Every order. `invoiced` is the demo's isInvoiced as GST preparation applies it, on the invoiced state ("invoicedAt", 0.2.0
+-- piece 13), never the number: an invoice minted during a release that failed is not a supply. Filter on invoiced_at, not
+-- invoice_date: only the former can use an index.
 CREATE OR REPLACE VIEW v_analytics_orders AS
 SELECT
   o.id                       AS order_id,
@@ -278,8 +245,8 @@ SELECT
   o."invoiceNo"              AS invoice_no,
   o."invoicedAt"             AS invoiced_at,
   o."invoiceDate"            AS invoice_date,
-  (o."invoiceNo" IS NOT NULL AND o."invoicedAt" IS NOT NULL AND o.status::text <> 'CANCELLED'
-    AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS invoiced,
+  (o."invoicedAt" IS NOT NULL AND o.status <> 'CANCELLED'
+    AND (o.status IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS invoiced,
   o."customerId"             AS customer_id,
   o."customerName"           AS customer_name,
   o."customerGstin"          AS customer_gstin,
@@ -314,7 +281,15 @@ SELECT
   -- first release's own instant (a counter sale's completion; delivery_required tells a trip's release from it). Null until then
   o."submittedAt"            AS submitted_at,
   o."verifiedAt"             AS verified_at,
-  o."releasedAt"             AS released_at
+  o."releasedAt"             AS released_at,
+  -- Appended 5 Dec 2026 (0.2.0 step 2a-1, Q6): when the invoice last changed where it counts (made ready, edited, cancelled: the
+  -- init's trigger, as v_tally_sales.changed_at). Analytics' sale facts re-read an order by it, on ("companyId", "tallyChangedAt", id)
+  o."tallyChangedAt"         AS changed_at,
+  -- Appended 10 Dec 2026 (0.2.0 step 5-15, Q16): the channel and status as stored (the enums), as v_dispatch_orders has them. A
+  -- filter on channel or status (text, a cast) cannot use an index; on these it can: channel_key on ("companyId", channel,
+  -- "invoicedAt"). Compare them to a plain parameter or literal (channel_key = $1, = ANY($1)), never to a ::text one
+  o.channel                  AS channel_key,
+  o.status                   AS status_key
 FROM sales_orders o;
 
 -- Lines with what the reports filter on. requested_qty is what the line bills: the demo's HSN summary and margin use it.
@@ -325,8 +300,8 @@ SELECT
   i."orderId"       AS order_id,
   o."invoiceNo"     AS invoice_no,
   o."invoicedAt"    AS invoiced_at,
-  (o."invoiceNo" IS NOT NULL AND o."invoicedAt" IS NOT NULL AND o.status::text <> 'CANCELLED'
-    AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS invoiced,
+  (o."invoicedAt" IS NOT NULL AND o.status <> 'CANCELLED'
+    AND (o.status IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS invoiced,
   o."customerId"    AS customer_id,
   o."customerName"  AS customer_name,
   o.channel::text   AS channel,
@@ -344,7 +319,9 @@ SELECT
   i."cgstAmount"    AS cgst,
   i."sgstAmount"    AS sgst,
   i."igstAmount"    AS igst,
-  i."lineTotal"     AS line_total
+  i."lineTotal"     AS line_total,
+  -- Appended 10 Dec 2026 (0.2.0 step 5-15, Q16): the order's channel as stored, for a filter that can use the order's index
+  o.channel         AS channel_key
 FROM order_items i
 JOIN sales_orders o ON o.id = i."orderId";
 
@@ -367,7 +344,10 @@ SELECT
   l."timestamp"      AS at,
   o."receiptId"      AS receipt_id,
   o."receiptNo"      AS receipt_no,
-  NOT EXISTS (SELECT 1 FROM order_audit_logs p WHERE p."orderId" = l."orderId" AND p."timestamp" < l."timestamp") AS first_entry
+  NOT EXISTS (SELECT 1 FROM order_audit_logs p WHERE p."orderId" = l."orderId" AND p."timestamp" < l."timestamp") AS first_entry,
+  -- Appended 10 Dec 2026 (0.2.0 step 5-15, Q16): the statuses as stored (the enum), for a filter with no cast on the column
+  l."fromStatus"     AS from_status_key,
+  l."toStatus"       AS to_status_key
 FROM order_audit_logs l
 JOIN sales_orders o ON o.id = l."orderId";
 
@@ -379,7 +359,9 @@ SELECT
   c."orderId"      AS order_id,
   c.status::text   AS status,
   c."decidedAt"    AS decided_at,
-  COALESCE(o."creditApprovedAmount", o."grandTotal") AS value
+  COALESCE(o."creditApprovedAmount", o."grandTotal") AS value,
+  -- Appended 10 Dec 2026 (0.2.0 step 5-15, Q16): the status as stored, so status_key = 'APPROVED' reads ("companyId", status, "decidedAt")
+  c.status         AS status_key
 FROM credit_overrides c
 JOIN sales_orders o ON o.id = c."orderId";
 
@@ -430,7 +412,7 @@ GRANT SELECT ON v_activity_order TO choice_order_reader;
 
 -- Each invoice's lines, with what a credit note needs (consumed by customer-receivables-service). creditable: the customer has the
 -- invoice, so delivered or a counter sale. An order with no invoice, or a cancelled one, has no row. qty is what was invoiced: the
--- verified quantity if the godown changed it, the same as v_gst_sales_lines. invoiced_at is timestamptz. No cost.
+-- verified quantity if the godown changed it. invoiced_at is timestamptz. No cost.
 CREATE OR REPLACE VIEW v_creditable_invoice_lines AS
 SELECT
   o."companyId"        AS company_id,
@@ -441,7 +423,7 @@ SELECT
   o."customerId"       AS customer_id,
   o."customerName"     AS customer_name,
   o.status::text       AS status,
-  o.status::text IN ('DELIVERED', 'COMPLETED_COUNTER') AS creditable,
+  o.status IN ('DELIVERED', 'COMPLETED_COUNTER') AS creditable,
   o."placeOfSupply"    AS place_of_supply,
   o."isInterState"     AS is_inter_state,
   o.subtotal           AS subtotal,
@@ -466,8 +448,8 @@ SELECT
   i."lineTotal"        AS line_total
 FROM order_items i
 JOIN sales_orders o ON o.id = i."orderId"
-WHERE o."invoiceNo" IS NOT NULL
-  AND o.status::text <> 'CANCELLED';
+WHERE o."invoicedAt" IS NOT NULL
+  AND o.status <> 'CANCELLED';
 
 -- One row per invoice of v_creditable_invoice_lines, for the credit-note invoice picker: it pages and counts invoices without a
 -- DISTINCT over lines. Same rule and columns as the lines view's header part. invoiced_at is timestamptz. No cost.
@@ -481,16 +463,18 @@ SELECT
   o."customerId"       AS customer_id,
   o."customerName"     AS customer_name,
   o.status::text       AS status,
-  o.status::text IN ('DELIVERED', 'COMPLETED_COUNTER') AS creditable,
+  o.status IN ('DELIVERED', 'COMPLETED_COUNTER') AS creditable,
   o."placeOfSupply"    AS place_of_supply,
   o."isInterState"     AS is_inter_state,
   o.subtotal           AS subtotal,
   o."discountAmount"   AS discount_amount,
   o."grandTotal"       AS grand_total,
-  o."creditAmount"     AS credit_amount
+  o."creditAmount"     AS credit_amount,
+  -- REMOVED or CANCELLED: its voucher was deleted or cancelled in Tally, so its number may be another invoice's now; else null
+  o."tallyGone"        AS tally_gone
 FROM sales_orders o
-WHERE o."invoiceNo" IS NOT NULL
-  AND o.status::text <> 'CANCELLED';
+WHERE o."invoicedAt" IS NOT NULL
+  AND o.status <> 'CANCELLED';
 
 GRANT SELECT ON v_creditable_invoice_lines, v_creditable_invoices TO choice_order_reader;
 
@@ -500,8 +484,8 @@ GRANT SELECT ON v_creditable_invoice_lines, v_creditable_invoices TO choice_orde
 -- (v_tally_invoice_documents), never from the order's JSON. No cost.
 -- =============================================================================
 
--- Sales invoice header: one row per order with an invoice number. ready is the v_gst_sales_invoices rule: a number minted during
--- a release that failed is not a supply. Scanned by company_id and at (index [companyId, invoicedAt]).
+-- Sales invoice header: one row per invoiced order ("invoicedAt", the invoiced state of 0.2.0 piece 13, never
+-- the number). ready: released or completed, as the other sales views: an invoice minted during a release that failed is not a supply. Scanned by company_id and at (index [companyId, invoicedAt]).
 CREATE OR REPLACE VIEW v_tally_sales AS
 SELECT
   o."companyId"            AS company_id,
@@ -510,9 +494,9 @@ SELECT
   o."invoiceNo"            AS doc_no,
   o."invoicedAt"           AS at,
   o."invoiceDate"          AS invoice_date,
-  (o."invoiceNo" IS NOT NULL AND o."invoicedAt" IS NOT NULL
-    AND (o.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS ready,
-  (o.status::text = 'CANCELLED' OR o."cancelledAt" IS NOT NULL) AS cancelled,
+  (o."invoicedAt" IS NOT NULL
+    AND (o.status IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR o."releasedAt" IS NOT NULL)) AS ready,
+  (o.status = 'CANCELLED' OR o."cancelledAt" IS NOT NULL) AS cancelled,
   o."revokedAt"            AS revoked_at,
   o.status::text           AS status,
   o."releasedAt"           AS released_at,
@@ -541,9 +525,29 @@ SELECT
   o."tallyBroughtInBy"     AS tally_brought_in_by,
   -- The stored due date of the part on account (release 0.1.0, S2, appended at the end): tally-sync sends due_date minus
   -- invoice_date as BILLCREDITPERIOD and BASICDUEDATEOFPYMT. Null when nothing is on account
-  o."dueDate"              AS due_date
+  o."dueDate"              AS due_date,
+  -- The Ship to (0.2.0 D2-52, appended after due_date), null without one. place_of_supply above is already decided from it
+  -- (the Ship to's state, or the customer's with third party delivery): the voucher's PLACEOFSUPPLY follows place_of_supply
+  o."shipToName"           AS ship_to_name,
+  o."shipToAddress"        AS ship_to_address,
+  o."shipToCity"           AS ship_to_city,
+  o."shipToPincode"        AS ship_to_pincode,
+  o."shipToStateCode"      AS ship_to_state_code,
+  o."shipToGstin"          AS ship_to_gstin,
+  o."thirdPartyDelivery"   AS third_party_delivery,
+  -- When the owner last created, made ready, edited or cancelled it (0.2.0 piece 12, set by the table's trigger): tally-sync's scan reads on it
+  o."tallyChangedAt" AS changed_at,
+  -- The core columns of every Tally voucher view (0.2.0 piece 13, appended last, choice-doc plans/0.2.0/TALLY-NUMBERS-AND-IDS.md section 5).
+  -- erp_ref is the ERP reference choice-erp:<company>:<KIND>:<id> (D2-38), Tally's REMOTEID from step 3 (tally-sync still sends the
+  -- bare document id until then), voucher_kind the tally-sync job kind, version one more on each change Tally must hear (the trigger),
+  -- invoiced_at the invoiced state, tally_number the number Tally holds (still the number minted at save, empty until numbered from step 4)
+  'choice-erp:' || o."companyId" || ':SALES:' || o.id::text AS erp_ref,
+  'SALES'::text            AS voucher_kind,
+  o."tallyVersion"         AS version,
+  o."invoicedAt"           AS invoiced_at,
+  o."invoiceNo"            AS tally_number
 FROM sales_orders o
-WHERE o."invoiceNo" IS NOT NULL;
+WHERE o."invoicedAt" IS NOT NULL;
 
 -- Invoice lines. requested_qty is what the line bills (demo salesVoucher); verified_qty is for the console only.
 -- Read by doc_id after the header scan (index [orderId]).

@@ -136,7 +136,8 @@ export class OrderLifecycleService {
   async publishInvoiceRates(
     tx: Tx,
     order: { id: string; orderNo: string; companyId: string; customerId: string; customerName: string; priceApproval: Prisma.JsonValue | null; items: Parameters<typeof invoiceRateLines>[0] },
-    invoice: { invoiceNo: string; invoiceDate: string },
+    // The number is null while Tally has not given it (0.2.0 step 4-2): inventory's rate log names the order then
+    invoice: { invoiceNo: string | null; invoiceDate: string },
     by: string,
   ): Promise<boolean> {
     const lines = invoiceRateLines(order.items, order.priceApproval as PriceApproval | null);

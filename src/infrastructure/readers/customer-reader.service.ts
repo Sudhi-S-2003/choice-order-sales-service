@@ -13,6 +13,7 @@ import { CustomerPriceRow, CustomerPriceRule } from '../../common/utils/customer
 import { toNumber } from '../../common/utils/money.util';
 import { CreditCycle, CreditTerms } from '../../common/utils/due-date.util';
 import { sqlInstant } from './pg-types';
+import { noRowForNonUuid } from '../../common/utils/uuidv7.util';
 
 export type CustomerType = 'HORECA' | 'RETAIL' | 'SUPERMARKET' | 'WALKIN';
 export type CustomerChannel = 'INSTITUTIONAL' | 'RETAIL' | 'LULU';
@@ -110,6 +111,7 @@ export class CustomerReaderService implements OnModuleDestroy {
       query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
+    noRowForNonUuid(this.pool, this.logger);
     this.pool.on('error', (err) => this.logger.error(`Customer read pool error: ${err.message}`));
   }
 
@@ -182,7 +184,7 @@ export class CustomerReaderService implements OnModuleDestroy {
     if (!ids.length) return new Map();
     const rows = await this.read(
       'Customer',
-      `SELECT customer_id, credit_days, credit_cycle FROM v_customer_credit_snapshot WHERE customer_id = ANY($1::text[])`,
+      `SELECT customer_id, credit_days, credit_cycle FROM v_customer_credit_snapshot WHERE customer_id = ANY($1::uuid[])`,
       [ids],
     );
     const terms = new Map<string, CreditTerms>(
@@ -206,9 +208,9 @@ export class CustomerReaderService implements OnModuleDestroy {
     try {
       ({ rows } = await this.pool.query(
         `SELECT item_id, unit_price, source, sample_count, last_date, level_label, kind, base_level_code, percent, base_price, rule_id,
-                effective_from, effective_to, NULL::text AS scope, NULL::text AS scope_id, customer_level, customer_active
+                effective_from, effective_to, NULL::text AS scope, NULL::uuid AS scope_id, customer_level, customer_active
            FROM v_customer_prices
-          WHERE company_id = $1 AND customer_id = $2 AND item_id = ANY($3::text[])
+          WHERE company_id = $1 AND customer_id = $2 AND item_id = ANY($3::uuid[])
          UNION ALL
          (SELECT NULL, NULL, NULL, NULL, NULL, NULL, NULL, base_level_code, percent, NULL, rule_id, effective_from, effective_to, scope, scope_id, customer_level, customer_active
            FROM v_customer_price_rules
@@ -274,25 +276,28 @@ export class CustomerReaderService implements OnModuleDestroy {
     }
   }
 
-  /** The company's outstanding and what is past its due date, for the desk overview. A failed read is a 503. */
+  /**
+   * The company's outstanding and what is past its due date, for the desk overview: receivables' v_receivables_summary (0.2.0 Q4), one
+   * row a book, summed on its indexes (the book's customers, the book's open bills due before today), not every customer's bills one by
+   * one. No row: a book with no customer, all zero. A failed read is a 503.
+   */
   async receivablesSummary(companyId: string): Promise<ReceivablesSummary> {
     const [row] = await this.read(
       'Receivables',
-      `SELECT COALESCE(SUM(current_outstanding), 0) AS receivables,
-              COALESCE(SUM(overdue_amount), 0) AS overdue_amount,
-              COUNT(*) FILTER (WHERE overdue_amount > 0) AS overdue_customers
-         FROM v_customer_credit_snapshot
-        WHERE company_id = $1`,
+      `SELECT receivables, overdue_amount, overdue_customers FROM v_receivables_summary WHERE company_id = $1`,
       [companyId],
     );
     return {
-      receivables: toNumber(row.receivables),
-      overdueAmount: toNumber(row.overdue_amount),
-      overdueCustomers: Number(row.overdue_customers),
+      receivables: toNumber(row?.receivables ?? 0),
+      overdueAmount: toNumber(row?.overdue_amount ?? 0),
+      overdueCustomers: Number(row?.overdue_customers ?? 0),
     };
   }
 
-  /** Receipts in [start, end) by tender mode, every mode present, for the desk overview. A failed read is a 503. */
+  /**
+   * Receipts in [start, end) by tender mode, every mode present, for the desk overview. A reversed receipt (status REVERSED,
+   * receivables 0.2.0 piece 13a) is no collection: left out of both figures. A failed read is a 503.
+   */
   async collectionsBetween(companyId: string, start: Date, end: Date): Promise<CollectionsSummary> {
     // created_at is timestamptz (P9): the range goes as ISO instants cast to timestamptz, so no zone can shift it
     const range = [companyId, sqlInstant(start), sqlInstant(end)];
@@ -301,7 +306,7 @@ export class CustomerReaderService implements OnModuleDestroy {
         'Collections',
         `SELECT mode, SUM(amount) AS amount
            FROM v_receipt_components
-          WHERE company_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz
+          WHERE company_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz AND status <> 'REVERSED'
           GROUP BY mode`,
         range,
       ),
@@ -309,13 +314,28 @@ export class CustomerReaderService implements OnModuleDestroy {
         'Collections',
         `SELECT COALESCE(SUM(total), 0) AS total
            FROM v_receipts
-          WHERE company_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz`,
+          WHERE company_id = $1 AND created_at >= $2::timestamptz AND created_at < $3::timestamptz AND status <> 'REVERSED'`,
         range,
       ),
     ]);
     const byMode: Record<TenderMode, number> = { CASH: 0, UPI: 0, CARD: 0, BANK: 0, CHEQUE: 0 };
     for (const m of modes) byMode[m.mode as TenderMode] = toNumber(m.amount);
     return { byMode, total: toNumber(totals[0].total) };
+  }
+
+  /**
+   * The order's counter receipt still standing (not REVERSED), or null: one row by receivables' unique ("orderId", context). A cancel
+   * asks it first (0.2.0 test review, bug 9): money taken at the counter for an order that is then cancelled has no invoice to settle
+   * and no undo (a counter receipt is never reversed), and its Tally voucher would wait for that invoice until a person closes it in
+   * the Tally console, holding every later receipt of the book. A failed read is a 503: a cancel never guesses.
+   */
+  async activeCounterReceipt(companyId: string, orderId: string): Promise<{ id: string; receiptNo: string | null; total: number } | null> {
+    const rows = await this.read(
+      'Receipts',
+      `SELECT receipt_id, receipt_no, total FROM v_receipts WHERE company_id = $1 AND order_id = $2 AND context = 'COUNTER' AND status <> 'REVERSED' LIMIT 1`,
+      [companyId, orderId],
+    );
+    return rows[0] ? { id: rows[0].receipt_id, receiptNo: rows[0].receipt_no ?? null, total: toNumber(rows[0].total) } : null;
   }
 
   /** The receipts of one order with their tenders, for the order detail. A failed read is a 503. */
@@ -328,7 +348,7 @@ export class CustomerReaderService implements OnModuleDestroy {
     if (receipts.length === 0) return [];
     const components = await this.read(
       'Receipts',
-      `SELECT receipt_id, mode, amount FROM v_receipt_components WHERE company_id = $1 AND receipt_id = ANY($2::text[]) ORDER BY component_id`,
+      `SELECT receipt_id, mode, amount FROM v_receipt_components WHERE company_id = $1 AND receipt_id = ANY($2::uuid[]) ORDER BY component_id`,
       [companyId, receipts.map((r) => r.receipt_id)],
     );
     return receipts.map((r) => ({
@@ -344,12 +364,13 @@ export class CustomerReaderService implements OnModuleDestroy {
   /**
    * A customer bill in this book that already carries this number (an opening bill, a Tally-era bill-wise entry, a sale on
    * account), through v_customer_bills. A bring-in from Tally refuses a number already used; a failed read is a 503, never a guess.
+   * 0.2.0 step 5-1: only a bill dated in `year` (1 April inclusive, the next 1 April exclusive); a number is used once per financial year.
    */
-  async billWithRef(companyId: string, ref: string): Promise<{ billRef: string; orderId: string | null; opening: boolean } | null> {
+  async billWithRef(companyId: string, ref: string, year: { start: string; end: string }): Promise<{ billRef: string; orderId: string | null; opening: boolean } | null> {
     const rows = await this.read(
       'Customer bill',
-      `SELECT bill_ref, order_id, opening FROM v_customer_bills WHERE company_id = $1 AND bill_ref = $2 LIMIT 1`,
-      [companyId, ref],
+      `SELECT bill_ref, order_id, opening FROM v_customer_bills WHERE company_id = $1 AND bill_ref = $2 AND bill_date >= $3::date AND bill_date < $4::date LIMIT 1`,
+      [companyId, ref, year.start, year.end],
     );
     return rows[0] ? { billRef: rows[0].bill_ref, orderId: rows[0].order_id ?? null, opening: rows[0].opening === true } : null;
   }

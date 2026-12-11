@@ -5,6 +5,7 @@ import { Pool } from 'pg';
 import './pg-types';
 import { Prisma } from '@prisma/client';
 import { ERROR_CODES } from '../../common/constants/business.constants';
+import { noRowForNonUuid } from '../../common/utils/uuidv7.util';
 
 /** A receipt line's receiving note and supplier (v_grn_line_suppliers, release 0.1.0 A10). receivedOn: YYYY-MM-DD. No rate. */
 export interface GrnLineSupplier {
@@ -36,6 +37,7 @@ export class ProcurementReaderService implements OnModuleDestroy {
       query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
+    noRowForNonUuid(this.pool, this.logger);
     this.pool.on('error', (err) => this.logger.error(`Procurement read pool error: ${err.message}`));
   }
 
@@ -51,7 +53,7 @@ export class ProcurementReaderService implements OnModuleDestroy {
     if (grnLineIds.length === 0) return [];
     const rows = await this.query(
       `SELECT grn_line_id, grn_id, grn_no, supplier_id, supplier_name, received_on
-         FROM v_grn_line_suppliers WHERE grn_line_id = ANY($1::text[]) AND company_id = $2`,
+         FROM v_grn_line_suppliers WHERE grn_line_id = ANY($1::uuid[]) AND company_id = $2`,
       [grnLineIds, companyId],
     );
     return rows.map((r) => ({
@@ -89,7 +91,7 @@ export class ProcurementReaderService implements OnModuleDestroy {
     if (itemIds.length === 0) return new Map();
     try {
       const { rows } = await this.pool.query(
-        `SELECT item_id, last_rate FROM v_item_last_cost WHERE company_id = $1 AND item_id = ANY($2::text[])`,
+        `SELECT item_id, last_rate FROM v_item_last_cost WHERE company_id = $1 AND item_id = ANY($2::uuid[])`,
         [companyId, itemIds],
       );
       return new Map(rows.map((r) => [r.item_id as string, new Prisma.Decimal(r.last_rate ?? 0)]));

@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 // The pg-reader pattern (P9): dates as YYYY-MM-DD text, instants as Dates
 import './pg-types';
 import { ERROR_CODES } from '../../common/constants/business.constants';
+import { noRowForNonUuid } from '../../common/utils/uuidv7.util';
 
 /**
  * Direct read-only access to choice_logistics_db (AGENT.md §3.5): the published contract view
@@ -25,11 +26,26 @@ export class LogisticsReaderService implements OnModuleDestroy {
       query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
+    noRowForNonUuid(this.pool, this.logger);
     this.pool.on('error', (err) => this.logger.error(`Logistics read pool error: ${err.message}`));
   }
 
   async onModuleDestroy() {
     await this.pool.end();
+  }
+
+  /**
+   * Whether this trip is being released: logistics is issuing its invoices (0.2.0 F10, v_open_trips.releasing). A revoke waits
+   * for it, so no invoice is issued for an order that has left the truck. A failed read is a 503: the revoke never guesses.
+   */
+  async isReleasing(tripId: string): Promise<boolean> {
+    try {
+      const { rows } = await this.pool.query(`SELECT releasing FROM v_open_trips WHERE trip_id = $1 LIMIT 1`, [tripId]);
+      return rows[0]?.releasing === true;
+    } catch (err: any) {
+      this.logger.error(`choice_logistics_db read failed: ${err.message}`);
+      throw new ServiceUnavailableException({ error: ERROR_CODES.DOWNSTREAM_UNAVAILABLE, message: 'Trip data is temporarily unavailable; try the revoke again in a moment.' });
+    }
   }
 
   /** How many of the company's trips are in each status, for the desk overview. A failed read is a 503. */

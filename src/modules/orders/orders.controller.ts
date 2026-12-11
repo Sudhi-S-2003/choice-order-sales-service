@@ -25,7 +25,6 @@ import {
   CancelOrderDto,
   RevokeOrderDto,
   ListOrdersQueryDto,
-  ListOrderReceiptsQueryDto,
   ListOrderAuditQueryDto,
   ListCreditOverridesQueryDto,
   PricePreviewDto,
@@ -119,12 +118,8 @@ export class OrdersController {
     return this.ordersService.getOverview(companyId);
   }
 
-  // Counter vouchers & receipts (paginated)
-  @Get('receipts')
-  @RequirePermissions(PERMISSIONS.ORDER_READ)
-  async listReceipts(@CompanyId() companyId: string, @Query() query: ListOrderReceiptsQueryDto) {
-    return this.counterSales.listReceipts(companyId, query);
-  }
+  // GET /orders/receipts (the counter receipts by page) was removed in 0.2.0 step 5-14 (API-CLEANUP section 2): no screen
+  // read it; the receipts screen reads receivables' GET /receivables/receipts
 
   // Supervisor credit override queue (paginated, PENDING by default)
   @Get('credit-overrides')

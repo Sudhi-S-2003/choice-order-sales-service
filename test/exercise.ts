@@ -22,6 +22,8 @@ import { BASE_LEVELS, NO_PRICES } from './price-kit';
 import { lineAmounts, orderTotals } from '../src/common/utils/gst-calc.util';
 import { PERMISSIONS_KEY } from '../src/common/decorators/permissions.decorator';
 import { holdsAnyPermission } from '../src/common/guards/permissions.guard';
+import { SafeIdPipe } from '../src/common/pipes/safe-id.pipe';
+import { HttpExceptionFilter } from '../src/common/filters/http-exception.filter';
 
 Logger.overrideLogger(false);
 
@@ -46,6 +48,28 @@ const candidate = (id: string, h: number, itemIds: string[], status: OrderStatus
 });
 
 async function main() {
+  // --- Path ids (test review, 12 Dec 2026: this service alone answered the code "Bad Request") ------------------------------
+
+  await check('A path id of the wrong shape answers 400 INVALID_ID through the filter, as in every service; a good id passes', () => {
+    const pipe = new SafeIdPipe();
+    for (const good of ['01a2684e-4863-7de3-aae6-bd3ec819b30e', 'cust-002', 'a.b_c:d-1', 'x'.repeat(64)]) assert.strictEqual(pipe.transform(good), good);
+    const sent: { status?: number; body?: any } = {};
+    const reply = { status: (s: number) => ((sent.status = s), reply), send: (b: unknown) => ((sent.body = b), reply) };
+    const host = { switchToHttp: () => ({ getResponse: () => reply, getRequest: () => ({ method: 'GET', url: '/orders/x', routeOptions: { url: '/orders/:id' }, headers: {} }) }) } as any;
+    const filter = new HttpExceptionFilter();
+    (filter as any).logger = { warn: () => undefined, error: () => undefined };
+    for (const bad of ['x'.repeat(65), '', 'a b', "1'; DROP", 'id\u0000', 'ü-1', 'a/b']) {
+      let thrown: unknown;
+      try { pipe.transform(bad); } catch (e) { thrown = e; }
+      assert.ok(thrown, `refused: ${JSON.stringify(bad)}`);
+      filter.catch(thrown, host);
+      assert.strictEqual(sent.status, 400);
+      assert.strictEqual(sent.body?.error?.code, 'INVALID_ID', `code for ${JSON.stringify(bad)}`);
+      assert.strictEqual(sent.body?.error?.message, 'id contains invalid characters');
+    }
+    assert.throws(() => pipe.transform(undefined as unknown as string));
+  });
+
   // --- Possible duplicate (demo OrderEntry.tsx, Module B) -------------------------------------------------------------
 
   await check('The item set compares as the demo does: distinct ids, sorted, quantities and godowns aside', () => {
@@ -242,7 +266,12 @@ async function main() {
       salesOrder: {
         findMany: async (a: any) => {
           calls.push(a);
-          if (a.where.id?.in) return Object.values(rows).flat().filter((r) => a.where.id.in.includes(r.id));
+          // The page over the gathered ids: ordered, offset and limited as the database does (createdAt desc, id desc)
+          if (a.where.id?.in) {
+            assert.deepStrictEqual([a.orderBy, a.skip, a.take], [[{ createdAt: 'desc' }, { id: 'desc' }], 0, 3], 'ORDER BY, OFFSET and LIMIT in the statement');
+            const picked = Object.values(rows).flat().filter((r) => a.where.id.in.includes(r.id));
+            return picked.sort((x, y) => y.createdAt.getTime() - x.createdAt.getTime() || (x.id < y.id ? 1 : -1)).slice(a.skip, a.skip + a.take);
+          }
           return rows[a.where.AND[1].status];
         },
         count: async (a: any) => (a.where.AND[1].status === 'RECHECK' ? 40 : 1001),
@@ -253,7 +282,7 @@ async function main() {
     assert.deepStrictEqual(res.items.map((i: any) => i.id), ['o5', 'o4']);
     assert.deepStrictEqual([res.pagination.totalItems, res.pagination.totalCapped], [1000, true]);
     assert.deepStrictEqual(JSON.parse(Buffer.from(res.nextCursor, 'base64url').toString('utf8')).i, 'o4');
-    assert.deepStrictEqual(calls[2].where, { id: { in: ['o5', 'o4'] } });
+    assert.deepStrictEqual(calls[2].where, { id: { in: ['o5', 'o2', 'o4', 'o1'] } }, 'every key the branches gathered; the database picks the page');
     assert.ok(calls[0].select && !calls[2].select, 'keys first, then the page');
   });
 
@@ -277,86 +306,48 @@ async function main() {
     refused({ sortBy: 'deliveredAt', checkedBy: 'c' }, ['checkedBy']);
     assert.deepStrictEqual(plan({ status: ['DRAFT', 'RECHECK', 'DRAFT'] }).branches, [{ status: 'DRAFT' }, { status: 'RECHECK' }]);
     assert.deepStrictEqual(plan({ status: ['DRAFT', 'RECHECK'], customerId: 'c1' }).branches, [], "a customer's orders are read on their own");
-    assert.strictEqual(plan({ deliveryRequired: false }).branches.length, Object.keys(OrderStatus).length);
+    // B4 (0.2.0 step 2a-1): deliveryRequired alone is one range of (companyId, deliveryRequired, createdAt, id); with statuses a branch
+    // each on (companyId, deliveryRequired, status, createdAt, id); an issue is read on order_issues, in creation order only
+    assert.deepStrictEqual(plan({ deliveryRequired: false }).branches, []);
+    assert.deepStrictEqual(plan({ deliveryRequired: true, status: ['DRAFT', 'RECHECK'] }).branches, [{ status: 'DRAFT' }, { status: 'RECHECK' }]);
+    assert.deepStrictEqual(plan({ issue: 'DAMAGED', status: ['DRAFT', 'RECHECK'] }).branches, [], "an issue's are read by order_issues");
+    refused({ sortBy: 'deliveredAt', issue: 'DAMAGED', customerType: 'HORECA' }, ['customerType', 'issue']);
+    refused({ sortBy: 'invoicedAt', creditStatus: 'BLOCKED', billingAgentId: 'b' }, ['creditStatus', 'billingAgentId']);
+    assert.deepStrictEqual(plan({ customerType: 'HORECA', creditStatus: 'BLOCKED', billingAgentId: 'b' }), { sortBy: 'createdAt', branches: [] });
   });
 
   // --- B2: who checked or delivered an order, the delivery dates and late delivery on GET /orders ---------------------
 
-  const { checkedByWhere, deliveredLateWhere, driverWhere, businessDaysBetween, LATE_MAX_DAYS } = await import('../src/modules/orders/order-list-filters');
-  const { isDeliveredLate } = await import('../src/modules/orders/order-view.mapper');
+  const { checkedByWhere, deliveredLateWhere, driverWhere } = await import('../src/modules/orders/order-list-filters');
+  const { isDeliveredLate, deliveredLateOf } = await import('../src/modules/orders/order-view.mapper');
   const at = (iso: string) => new Date(iso);
   const day = (date: string) => new Date(`${date}T00:00:00.000Z`);
 
   await check('Late is delivered on a later IST day than wantedBy; no wantedBy is on time; not delivered is null', () => {
-    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-09T18:29:59.999Z'), wantedBy: day('2026-11-09') }), false, '23:59 IST on the wanted day');
-    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-09T18:30:00.000Z'), wantedBy: day('2026-11-09') }), true, '00:00 IST the day after');
-    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-08T20:00:00.000Z'), wantedBy: day('2026-11-09') }), false, '01:30 IST on the wanted day, 8 Nov in UTC');
-    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-12T05:00:00.000Z'), wantedBy: null }), false);
-    assert.strictEqual(isDeliveredLate({ deliveredAt: null, wantedBy: day('2026-11-01') }), null);
+    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-09T18:29:59.999Z'), wantedBy: day('2026-11-09'), deliveredLate: null }), false, '23:59 IST on the wanted day');
+    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-09T18:30:00.000Z'), wantedBy: day('2026-11-09'), deliveredLate: null }), true, '00:00 IST the day after');
+    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-08T20:00:00.000Z'), wantedBy: day('2026-11-09'), deliveredLate: null }), false, '01:30 IST on the wanted day, 8 Nov in UTC');
+    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-12T05:00:00.000Z'), wantedBy: null, deliveredLate: null }), false);
+    assert.strictEqual(isDeliveredLate({ deliveredAt: null, wantedBy: day('2026-11-01'), deliveredLate: null }), null);
   });
 
-  await check('GET /orders?late= is one deliveredAt range per IST day: wanted by an earlier day (late), or that day, later or never (on time)', () => {
-    const late: any = deliveredLateWhere(true, '2026-11-01', '2026-11-03');
-    assert.strictEqual(late.OR.length, 3);
-    assert.deepStrictEqual(late.OR[0], { deliveredAt: { gte: at('2026-10-31T18:30:00.000Z'), lt: at('2026-11-01T18:30:00.000Z') }, wantedBy: { lt: day('2026-11-01') } });
-    assert.deepStrictEqual(late.OR[2], { deliveredAt: { gte: at('2026-11-02T18:30:00.000Z'), lt: at('2026-11-03T18:30:00.000Z') }, wantedBy: { lt: day('2026-11-03') } });
-    assert.deepStrictEqual(deliveredLateWhere(false, '2026-11-01', '2026-11-01'), {
-      OR: [{ deliveredAt: { gte: at('2026-10-31T18:30:00.000Z'), lt: at('2026-11-01T18:30:00.000Z') }, OR: [{ wantedBy: null }, { wantedBy: { gte: day('2026-11-01') } }] }],
-    });
-    assert.deepStrictEqual(businessDaysBetween('2028-02-28', '2028-03-01'), ['2028-02-28', '2028-02-29', '2028-03-01']);
-  });
-
-  // The where clause read as PostgreSQL reads it: a comparison with NULL is never true
-  const matches = (row: Record<string, Date | null>, where: any): boolean =>
-    Object.entries(where).every(([key, cond]: [string, any]) => {
-      if (key === 'OR') return cond.some((w: any) => matches(row, w));
-      if (key === 'AND') return cond.every((w: any) => matches(row, w));
-      const value = row[key];
-      if (cond === null) return value === null;
-      return Object.entries(cond).every(([op, bound]: [string, any]) => {
-        if (value === null || value === undefined) return false;
-        const [a, b] = [value.getTime(), bound.getTime()];
-        if (op === 'gte') return a >= b;
-        if (op === 'lt') return a < b;
-        throw new Error(`no ${op} in the late clause`);
-      });
-    });
-
-  await check('The late clause picks exactly the deliveries isDeliveredLate calls late, and late=false exactly the ones on time', async () => {
-    const { businessDateOf } = await import('../src/common/utils/date.util');
-    const rows: Record<string, Date | null>[] = [];
-    const wanted = [null, ...businessDaysBetween('2026-10-29', '2026-11-07').map(day)];
-    // Every 97 minutes from 28 Oct to 8 Nov (UTC), so deliveries land on both sides of every IST midnight
-    for (let t = at('2026-10-28T00:00:00.000Z').getTime(); t < at('2026-11-08T00:00:00.000Z').getTime(); t += 97 * 60_000) {
-      for (const wantedBy of wanted) rows.push({ deliveredAt: new Date(t), wantedBy });
-    }
-    for (const wantedBy of wanted) rows.push({ deliveredAt: null, wantedBy });
-    const [from, to] = ['2026-11-01', '2026-11-04'];
-    const inRange = (r: Record<string, Date | null>) => !!r.deliveredAt && businessDateOf(r.deliveredAt) >= from && businessDateOf(r.deliveredAt) <= to;
-    const late = deliveredLateWhere(true, from, to);
-    const onTime = deliveredLateWhere(false, from, to);
-    let lateCount = 0;
-    let onTimeCount = 0;
-    for (const r of rows) {
-      const rule = isDeliveredLate(r as any);
-      assert.strictEqual(matches(r, late), inRange(r) && rule === true, `late: ${r.deliveredAt?.toISOString()} wanted ${r.wantedBy?.toISOString()}`);
-      assert.strictEqual(matches(r, onTime), inRange(r) && rule === false, `on time: ${r.deliveredAt?.toISOString()} wanted ${r.wantedBy?.toISOString()}`);
-      if (matches(r, late)) lateCount += 1;
-      if (matches(r, onTime)) onTimeCount += 1;
-    }
-    assert.ok(lateCount > 0 && onTimeCount > 0, 'both sets are tried');
-  });
-
-  await check('late needs both delivery dates, in order, at most 366 days; the refusals say so in plain words', () => {
-    assert.throws(() => deliveredLateWhere(true, '2026-11-01', undefined), (e: any) => e.response?.error === 'DELIVERED_DATES_REQUIRED' && /deliveredFrom and deliveredTo/.test(e.response.message));
-    assert.throws(() => deliveredLateWhere(false), (e: any) => e.response?.error === 'DELIVERED_DATES_REQUIRED');
-    assert.throws(() => deliveredLateWhere(true, '2026-11-02', '2026-11-01'), (e: any) => e.response?.error === 'INVALID_DATE_RANGE');
-    assert.strictEqual(LATE_MAX_DAYS, 366);
-    assert.strictEqual((deliveredLateWhere(true, '2025-11-02', '2026-11-02') as any).OR.length, 366);
-    assert.throws(
-      () => deliveredLateWhere(true, '2025-11-01', '2026-11-02'),
-      (e: any) => e.response?.error === 'INVALID_DATE_RANGE' && /at most 366 days of delivery dates at a time; these dates cover 367 days$/.test(e.response.message),
-    );
+  await check('GET /orders?late= reads the deliveredLate stored with the delivery (Q17), with or without delivery dates, in delivery order', async () => {
+    const { orderListPlan } = await import('../src/modules/orders/order-list-plan');
+    const plan = (q: any) => orderListPlan({ sortBy: 'createdAt', sortOrder: 'desc', ...q });
+    assert.deepStrictEqual(deliveredLateWhere(true), { deliveredLate: true });
+    assert.deepStrictEqual(deliveredLateWhere(false), { deliveredLate: false });
+    // The stored value wins; an order delivered before it was stored is worked out as before
+    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-12T05:00:00.000Z'), wantedBy: day('2026-11-01'), deliveredLate: false }), false);
+    assert.strictEqual(isDeliveredLate({ deliveredAt: at('2026-11-12T05:00:00.000Z'), wantedBy: day('2026-11-01'), deliveredLate: null }), true);
+    assert.strictEqual(deliveredLateOf(at('2026-11-09T18:30:00.000Z'), day('2026-11-09')), true, '00:00 IST the day after');
+    assert.strictEqual(deliveredLateOf(at('2026-11-09T18:29:59.999Z'), day('2026-11-09')), false, '23:59 IST on the wanted day');
+    assert.strictEqual(deliveredLateOf(at('2026-11-09T18:30:00.000Z'), null), false, 'no wanted-by date is on time');
+    // Late alone is in delivery order, one range of (companyId, deliveredLate, deliveredAt, id); with creation dates, in creation order
+    assert.deepStrictEqual(plan({ late: true }), { sortBy: 'deliveredAt', branches: [] });
+    assert.deepStrictEqual(plan({ late: false, status: ['DELIVERED', 'COMPLETED_COUNTER'] }), { sortBy: 'deliveredAt', branches: [] });
+    assert.deepStrictEqual(plan({ late: true, from: '2026-11-01', to: '2026-11-03' }).sortBy, 'createdAt');
+    assert.deepStrictEqual(plan({ late: true, deliveredFrom: '2026-11-01', deliveredTo: '2026-11-03', channel: ['RETAIL'] }), { sortBy: 'deliveredAt', branches: [] });
+    assert.throws(() => plan({ late: true, channel: ['RETAIL'] }), (e: any) => e.response?.error === 'SORT_NOT_SUPPORTED' && /give delivery dates/.test(e.response.message));
   });
 
   await check('GET /orders filters checkedBy, driverId, deliveredFrom/To and late in the database, beside the search', async () => {
@@ -373,7 +364,7 @@ async function main() {
     assert.strictEqual(where.companyId, 'CTL');
     assert.deepStrictEqual(where.deliveredAt, { gte: at('2026-10-31T18:30:00.000Z'), lt: at('2026-11-03T18:30:00.000Z') });
     assert.strictEqual(where.OR.length, 3, 'the search keeps its own OR');
-    assert.deepStrictEqual(where.AND, [checkedByWhere('usr-god'), driverWhere('usr-drv'), deliveredLateWhere(true, '2026-11-01', '2026-11-03')]);
+    assert.deepStrictEqual(where.AND, [checkedByWhere('usr-god'), driverWhere('usr-drv'), deliveredLateWhere(true)]);
     assert.deepStrictEqual(checkedByWhere('usr-god'), { checks: { some: { userId: 'usr-god' } } });
     // A driver alone is two ranges; a checker alone is a page of their checks, then those orders
     const driver: any[] = [];
@@ -455,10 +446,12 @@ async function main() {
       orderAuditLog: { create: async (a: any) => { audits.push(a.data); return a.data; } },
       orderItem: { update: async () => undefined },
       orderCheck: { upsert: async (a: any) => { checks.push(a); } },
+      orderIssue: { createMany: async (a: any) => { issues.push(a); return { count: a.data.length }; } },
     };
     const checks: any[] = [];
+    const issues: any[] = [];
     const prisma = { salesOrder: { findUnique: async () => current }, $transaction: async (fn: any) => fn(tx) };
-    const workflow = new OrderWorkflowService(prisma as any, new OrderLifecycleService({ add: async () => undefined } as any), {} as any, {} as any, {} as any, {} as any, {} as any);
+    const workflow = new OrderWorkflowService(prisma as any, new OrderLifecycleService({ add: async () => undefined } as any), {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
 
     current = order(OrderStatus.PENDING_INVENTORY);
     await workflow.handleInventoryVerified({ orderId: 'o1', verifiedBy: 'usr-god' });
@@ -475,6 +468,8 @@ async function main() {
     assert.deepStrictEqual([checks[2].create, checks[2].update], [{ id: 'o1', userId: 'usr-god3', companyId: 'CTL', createdAt: at('2026-11-09T01:00:00.000Z') }, {}]);
     assert.deepStrictEqual([updates[0].inventoryCheckerId, updates[1].inventoryCheckerId], ['usr-god', 'usr-god2']);
     assert.strictEqual(updates[2].deliveredByDriverId, 'usr-drv');
+    // B4 (0.2.0 step 2a-1): the flagged reasons, once each, with the order's book and creation, beside discrepancyReasons; a verify writes none
+    assert.deepStrictEqual(issues, [{ data: [{ id: 'o1', reason: 'SHORTAGE', companyId: 'CTL', createdAt: undefined }], skipDuplicates: true }]);
     assert.deepStrictEqual(updates[2].deliveredAt, at('2026-11-10T05:00:00.000Z'));
   });
 
@@ -501,7 +496,9 @@ async function main() {
     };
     const audits: any[] = [];
     const tx = {
-      salesOrder: { updateMany: async (a: any) => { Object.assign(current, a.data); return { count: 1 }; } },
+      // The order under its lock (0.2.0 step 4-2: handleTripReleased reads its invoice again in the transaction)
+      $queryRaw: async () => [],
+      salesOrder: { updateMany: async (a: any) => { Object.assign(current, a.data); return { count: 1 }; }, findUniqueOrThrow: async () => ({ ...current }) },
       orderAuditLog: { create: async (a: any) => { audits.push(a.data); return a.data; } },
     };
     const prisma = {
@@ -509,7 +506,7 @@ async function main() {
       orderItem: { updateMany: async () => undefined },
       $transaction: async (fn: any) => fn(tx),
     };
-    const workflow = new Workflow(prisma as any, new Lifecycle({ add: async () => undefined } as any), {} as any, {} as any, {} as any, {} as any, {} as any);
+    const workflow = new Workflow(prisma as any, new Lifecycle({ add: async () => undefined } as any), {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     const seen: Array<[string, string, string | null, string | null]> = [];
     const after = (step: string) => seen.push([step, current.status, current.deliveryTripId, current.tripDriverId]);
 
@@ -547,7 +544,7 @@ async function main() {
 
   await check('trip_driver_changed moves the orders still on that trip to the new driver, never a delivered one; no driverId, no write; the consumer routes it', async () => {
     const calls: any[] = [];
-    const workflow = new Workflow({ salesOrder: { updateMany: async (a: any) => { calls.push(a); return { count: 2 }; } } } as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const workflow = new Workflow({ salesOrder: { updateMany: async (a: any) => { calls.push(a); return { count: 2 }; } } } as any, {} as any, {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     await workflow.handleTripDriverChanged({ tripId: 't1', driverId: 'usr-d9', orderIds: ['o1', 'o2', 'o1'] });
     await workflow.handleTripDriverChanged({ tripId: 't1', driverId: null, orderIds: ['o1'] });
     await workflow.handleTripDriverChanged({ tripId: 't1', orderIds: ['o1'] });
@@ -626,7 +623,7 @@ async function main() {
     assert.strictEqual(generated.status, 0, generated.stderr);
     assert.strictEqual(sql.slice(start, handKept).trim(), generated.stdout.replace(/\r/g, '').trim(), 'the migration drifted from the schema');
     for (const line of [
-      '"tripDriverId" TEXT,',
+      '"tripDriverId" UUID,',
       'CREATE INDEX "sales_orders_companyId_deliveredAt_id_idx" ON "sales_orders"("companyId", "deliveredAt" DESC, "id" DESC);',
       'CREATE INDEX "sales_orders_companyId_deliveredByDriverId_deliveredAt_id_idx" ON "sales_orders"("companyId", "deliveredByDriverId", "deliveredAt" DESC, "id" DESC);',
       'CREATE INDEX "sales_orders_companyId_tripDriverId_idx" ON "sales_orders"("companyId", "tripDriverId");',
@@ -663,7 +660,7 @@ async function main() {
       getCreditSnapshot: async () => { throw new Error('no per-stop read'); },
     };
     const lifecycle = { canTransition: () => true };
-    const service = new OrderWorkflowService(prisma as any, lifecycle as any, {} as any, customers as any, {} as any, {} as any, {} as any);
+    const service = new OrderWorkflowService(prisma as any, lifecycle as any, {} as any, customers as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     await service.handleTripReleased({ tripId: 't1', orders: [{ orderId: 'o1', invoiceNo: 'CW-1' }, { orderId: 'o2', invoiceNo: 'CW-2' }] });
     assert.strictEqual(finds.length, 1);
     assert.deepStrictEqual(finds[0].where, { id: { in: ['o1', 'o2'] } });
@@ -675,17 +672,17 @@ async function main() {
   await check('a released order takes its invoice\'s figures: the parts add up to the total with the freight, and the bill is charged the same', async () => {
     const { OrderWorkflowService } = await import('../src/modules/orders/order-workflow.service');
     const N = (v: string) => new Prisma.Decimal(v);
-    // 1859.70 + freight 100.40 = 1960.10, so the invoice is 1960
-    const order = { id: 'o1', orderNo: 'ORD-1', customerId: 'c1', companyId: 'CTL', status: OrderStatus.LOAD_CHECKED, releasedAt: null, paymentMode: 'CREDIT', invoiceNo: null, invoicedAt: null, grandTotal: N('1860'), roundOff: N('0.30'), extraCharges: N('0'), items: [] };
+    // 1859.70 + freight 100.40 with its GST at 18% (9.04 + 9.04, D2-52) = 1978.18, so the invoice is 1978
+    const order = { id: 'o1', orderNo: 'ORD-1', customerId: 'c1', companyId: 'CTL', status: OrderStatus.LOAD_CHECKED, releasedAt: null, paymentMode: 'CREDIT', invoiceNo: null, invoicedAt: null, grandTotal: N('1860'), roundOff: N('0.30'), extraCharges: N('0'), isInterState: false, items: [] };
     let moved: any;
     const charged: any[] = [];
     const lifecycle = { canTransition: () => true, transition: async (...a: any[]) => { moved = a[6] ?? a[5]; }, publishInvoiceRates: async () => undefined, publish: async (_tx: any, _t: string, _k: string, p: any) => void charged.push(p) };
-    const prisma = { salesOrder: { findMany: async () => [order] }, $transaction: async (fn: any) => fn({}) };
+    const prisma = { salesOrder: { findMany: async () => [order] }, $transaction: async (fn: any) => fn({ $queryRaw: async () => [], salesOrder: { findUniqueOrThrow: async () => order } }) };
     const customers = { creditTermsOf: async () => new Map([['c1', { creditDays: 15, creditCycle: null }]]) };
-    const service = new OrderWorkflowService(prisma as any, lifecycle as any, {} as any, customers as any, {} as any, {} as any, {} as any);
-    await service.handleTripReleased({ tripId: 't1', orders: [{ orderId: 'o1', invoiceNo: 'CW-1', grandTotal: 1960, extraCharges: 100.4 }] });
-    assert.deepStrictEqual([moved.grandTotal, moved.extraCharges, moved.roundOff, moved.creditAmount].map(Number), [1960, 100.4, -0.1, 1960]);
-    assert.strictEqual(charged[0].amount, 1960);
+    const service = new OrderWorkflowService(prisma as any, lifecycle as any, {} as any, customers as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
+    await service.handleTripReleased({ tripId: 't1', orders: [{ orderId: 'o1', invoiceNo: 'CW-1', grandTotal: 1978, extraCharges: 100.4 }] });
+    assert.deepStrictEqual([moved.grandTotal, moved.extraCharges, moved.roundOff, moved.creditAmount].map(Number), [1978, 100.4, -0.18, 1978]);
+    assert.strictEqual(charged[0].amount, 1978);
   });
 
   await check('a cancelled IRN or e-Way Bill is marked on the order\'s copy, once, and only the one it holds', async () => {
@@ -694,7 +691,7 @@ async function main() {
     const notes: string[] = [];
     const order = { id: 'o1', orderNo: 'ORD-1', status: OrderStatus.ASSIGNED_TO_VEHICLE, invoiceNo: 'CW-1', einvoice: { irn: 'I', ackNo: '1' }, ewayBill: { ewbNo: 'E', id: 'w1' }, items: [] };
     const prisma = { salesOrder: { findUnique: async () => order, updateMany: async (a: any) => void writes.push(a.data) }, orderAuditLog: { findFirst: async ({ where }: any) => (notes.includes(where.note) ? { id: 'a' } : null) }, $transaction: async (fn: any) => fn(prisma) };
-    const service = new OrderWorkflowService(prisma as any, { audit: async (...a: any[]) => void notes.push(a[5]) } as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const service = new OrderWorkflowService(prisma as any, { audit: async (...a: any[]) => void notes.push(a[5]) } as any, {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     const at = '2026-11-25T04:00:00.000Z';
     const ewb = (ewbNo: string) => service.handleEwayBillCancelled({ eventType: 'x', payload: { orderId: 'o1', docType: 'INV', docNo: 'CW-1', ewbNo, reasonCode: '1', cancelledAt: at } });
     await ewb('E');
@@ -740,7 +737,7 @@ async function main() {
   const { addDays, businessToday } = await import('../src/common/utils/date.util');
 
   /** A fake world: one customer, one item at 100 a unit (5% GST), 50 available at Main Godown, nothing used yet. */
-  const bringInWorld = (over: { stock?: number; billRef?: string | null; docNo?: string | null } = {}) => {
+  const bringInWorld = (over: { stock?: number; billRef?: string | null; docNo?: string | null; stateCode?: string } = {}) => {
     const rows: any[] = [];
     const deleted: string[] = [];
     const audits: string[] = [];
@@ -763,12 +760,12 @@ async function main() {
             const { companyId, sourceRequestId } = where.companyId_sourceRequestId;
             return rows.find((r) => r.companyId === companyId && r.sourceRequestId === sourceRequestId) ?? null;
           }
-          // invoiceNo is unique per company (release 0.1.0), so the lookup carries the book
-          if (where.companyId_invoiceNo) {
-            const { companyId, invoiceNo } = where.companyId_invoiceNo;
-            return rows.find((r) => r.companyId === companyId && r.invoiceNo === invoiceNo) ?? null;
-          }
           return null;
+        },
+        // invoiceNo is unique per company and financial year (0.2.0 step 5-1), so the lookup carries the book and the year's dates
+        findFirst: async ({ where }: any) => {
+          const inYear = (r: any) => !r.invoiceDate || (r.invoiceDate >= where.invoiceDate.gte && r.invoiceDate < where.invoiceDate.lt);
+          return rows.find((r) => r.companyId === where.companyId && r.invoiceNo === where.invoiceNo && inYear(r)) ?? null;
         },
         delete: async ({ where }: any) => {
           deleted.push(where.id);
@@ -779,7 +776,7 @@ async function main() {
       $transaction: async (fn: any) => fn(tx),
     };
     const customer = {
-      customerId: 'cust-1', code: 'C1', name: 'Hotel Sea Pearl', customerType: 'HORECA', gstin: null, stateCode: '32', priceLevelCode: null,
+      customerId: 'cust-1', code: 'C1', name: 'Hotel Sea Pearl', customerType: 'HORECA', gstin: null, stateCode: over.stateCode ?? '32', priceLevelCode: null,
       creditDays: 30, creditLimit: new Prisma.Decimal(0), currentOutstanding: new Prisma.Decimal(0), overdueAmount: new Prisma.Decimal(0), oldestOverdueDueDate: null,
       oldestOverdueRef: null, companyId: 'CTL', channel: 'INSTITUTIONAL', seriesPrefix: 'CW', ownerId: null, sisterCompany: null,
     };
@@ -886,6 +883,7 @@ async function main() {
     assert.strictEqual(draft.tallyMasterId, 4711);
     assert.strictEqual(draft.tallyVoucherNo, 'CW-07000/26-27');
     assert.strictEqual(draft.tallyBroughtInBy, 'usr-sup');
+    assert.strictEqual(draft.origin, 'TALLY', 'step 4-4 (D2-40): the bring-in makes the order TALLY');
     assert.strictEqual(draft.paymentMode, 'CREDIT');
     assert.strictEqual(draft.deliveryRequired, false);
     assert.strictEqual(draft.seriesPrefix, 'CW');
@@ -914,6 +912,12 @@ async function main() {
     otherBook.rows.push({ id: 'ord-fs', orderNo: 'ORD-2026-0007', invoiceNo: 'CW-07000/26-27', companyId: 'FS' });
     const fine: any = await otherBook.service.bringIn(actor, 'tok', 'CTL', bringInDto());
     assert.strictEqual(fine.docNo, 'CW-07000/26-27', "an FS order's number does not block CTL");
+    // 0.2.0 step 5-1: and per financial year: an order of a year before with the same number does not count as used
+    const lastYear = bringInWorld();
+    const yearBefore = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) >= 4 ? 1 : 2);
+    lastYear.rows.push({ id: 'ord-ly', orderNo: 'ORD-2025-0007', invoiceNo: 'CW-07000/26-27', companyId: 'CTL', invoiceDate: new Date(`${yearBefore}-06-02T00:00:00.000Z`) });
+    const again: any = await lastYear.service.bringIn(actor, 'tok', 'CTL', bringInDto());
+    assert.strictEqual(again.docNo, 'CW-07000/26-27', "last year's order with the number does not block this year's");
     await refusedWith(bringInWorld({ docNo: 'CW-07000/26-27' }).service.bringIn(actor, 'tok', 'CTL', bringInDto()), BRING_IN_REASONS.NUMBER_USED);
     await refusedWith(bringInWorld({ billRef: 'CW-07000/26-27' }).service.bringIn(actor, 'tok', 'CTL', bringInDto()), BRING_IN_REASONS.NUMBER_USED, /opening bill/);
     const w = bringInWorld();
@@ -924,6 +928,8 @@ async function main() {
     await refusedWith(w.service.bringIn(actor, 'tok', 'CTL', bringInDto({ lines: [{ itemId: 'itm-oil', godownId: 'gdn-chk', qty: 10, rate: 100, value: 1001 }] })), BRING_IN_REASONS.RATE_NOT_HELD);
     await refusedWith(w.service.bringIn(actor, 'tok', 'CTL', bringInDto({ tallyTotal: 1049 })), BRING_IN_REASONS.TOTAL_DIFFERS, /The app's arithmetic gives .* Tally says .*the tax or round-off was changed there/);
     await refusedWith(bringInWorld({ stock: 4 }).service.bringIn(actor, 'tok', 'CTL', bringInDto()), BRING_IN_REASONS.STOCK_SHORT, /Tally has 10 Nos, but only 4 Nos is available at Main Godown\. Sort the stock out first/);
+    // No state on the customer: refused, never billed as intra-state on the company's own state (0.2.0 D2-48)
+    await refusedWith(bringInWorld({ stateCode: '' }).service.bringIn(actor, 'tok', 'CTL', bringInDto()), BRING_IN_REASONS.CUSTOMER_STATE_MISSING, /Hotel Sea Pearl has no state on the customer master.*nothing was created/);
     await refusedWith(w.service.bringIn(actor, 'tok', 'CTL', bringInDto({ tallyOrigin: { masterId: 1, voucherNo: null, voucherDate: '2999-01-01' } })), BRING_IN_REASONS.FUTURE_DATE);
     assert.strictEqual(w.rows.length, 0);
     assert.strictEqual(w.mints.length, 0);
@@ -939,15 +945,13 @@ async function main() {
     assert.strictEqual(w.rows.length, 0);
   });
 
-  await check('Keyset indexes: order list by invoicedAt has a NULLS LAST index; counter receipts sort completedAt as not nullable, on their own partial indexes', () => {
+  await check('Keyset indexes: order list by invoicedAt has a NULLS LAST index; the counter receipts list and its own indexes are gone (0.2.0 step 5-14)', () => {
     // The one migration (18 Nov 2026): the hand-kept keyset index is at the end of init
     const sql = readFileSync(join(process.cwd(), 'prisma', 'migrations', '20261105000000_init', 'migration.sql'), 'utf8');
     assert.match(sql, /CREATE INDEX "sales_orders_companyId_invoicedAt_nulls_last_id_idx" ON "sales_orders"\("companyId", "invoicedAt" DESC NULLS LAST, "id" DESC\);/);
     assert.doesNotMatch(sql, /DROP INDEX/);
-    const counter = readFileSync(join(process.cwd(), 'src', 'modules', 'orders', 'counter-sales.service.ts'), 'utf8');
-    assert.match(counter, /receiptNo: \{ not: null \}/);
-    for (const by of ['', 'customerId_', 'paymentMode_', 'channel_']) assert.match(sql, new RegExp(`CREATE INDEX "sales_orders_receipts_${by}completedAt_id_idx" ON "sales_orders"\\([^)]*"completedAt" DESC, "id" DESC\\) WHERE "receiptNo" IS NOT NULL;`));
-    assert.match(counter, /nullable: false, date: true/);
+    // GET /orders/receipts was removed (API-CLEANUP section 2): nothing reads by receipt any more, so neither do its indexes
+    assert.doesNotMatch(sql, /sales_orders_receipts_|sales_orders_receipt_no_trgm/);
     const views = readFileSync(join(process.cwd(), 'prisma', 'sql', 'contract-views.sql'), 'utf8');
     const sales = /CREATE OR REPLACE VIEW v_tally_sales AS([\s\S]*?);/.exec(views)![1];
     // due_date (release 0.1.0) is appended after tally_brought_in_by: checked with the S2 due dates below
@@ -988,9 +992,57 @@ async function main() {
 
   await check('A brought-in draft is finished only by the bring-in: counter-complete refuses it', async () => {
     const { CounterSalesService } = await import('../src/modules/orders/counter-sales.service');
-    const orders: any = { findOrThrow: async () => ({ id: 'ord-1', orderNo: 'ORD-2026-0099', status: OrderStatus.DRAFT, deliveryRequired: false, paymentComponents: null, tallyMasterId: 4711 }) };
+    const orders: any = { findOrThrow: async () => ({ id: 'ord-1', orderNo: 'ORD-2026-0099', status: OrderStatus.DRAFT, deliveryRequired: false, paymentComponents: null, tallyMasterId: 4711, origin: 'TALLY' }) };
     const service = new CounterSalesService({} as any, {} as any, {} as any, {} as any, {} as any, {} as any, orders, {} as any, {} as any);
     await assert.rejects(service.counterComplete(actor, 'tok', 'CTL', 'ord-1', { components: [], creditAmount: 0 } as any), (e: any) => e.getResponse().error === 'BROUGHT_IN_FROM_TALLY');
+  });
+
+  await check('step 4-4 (D2-40): the completion\'s events say fromTally from the order\'s origin (TALLY), never for one made in the app; the order API shows origin, tallyOrigin only on TALLY', async () => {
+    const { CounterSalesService } = await import('../src/modules/orders/counter-sales.service');
+    const { toOrderView: view, toOrderSummary: summary } = await import('../src/modules/orders/order-view.mapper');
+    const run = async (over: Record<string, unknown>, tally?: { masterId: number; voucherNo: string | null }) => {
+      const published: { type: string; payload: any }[] = [];
+      const stored: any[] = [];
+      const order: any = {
+        id: 'ord-44', orderNo: 'ORD-2026-0440', companyId: 'CTL', customerId: 'cust-1', customerName: 'Hotel Sea Pearl', status: OrderStatus.DRAFT, invoiceNo: null, receiptNo: null,
+        grandTotal: new Prisma.Decimal(1050), creditAmount: new Prisma.Decimal(1050), billingOwnerId: 'usr-sup', items: [], origin: 'CHOICE_ERP', tallyMasterId: null, tallyVoucherNo: null, ...over,
+      };
+      const tx: any = { salesOrder: { findUniqueOrThrow: async ({ select }: any) => (select ? { invoicedAt: null, invoiceDate: null } : order) } };
+      const lifecycle: any = {
+        transition: async (_tx: any, o: any, next: string, _a: any, _note: string, data: any) => {
+          stored.push(data);
+          Object.assign(o, { status: next, ...data });
+        },
+        audit: async () => undefined,
+        publish: async (_tx: any, type: string, _key: string, payload: any) => published.push({ type, payload }),
+        publishInvoiceRates: async () => undefined,
+      };
+      const sales = new CounterSalesService({ $transaction: async (fn: any) => fn(tx) } as any, {} as any, {} as any, {} as any, lifecycle, {} as any, {} as any, {} as any, {} as any);
+      const invoice: any = { invoiceNo: 'CW-07044/26-27', einvoice: null, ewayBill: null };
+      const customer: any = { creditDays: 30, creditCycle: null };
+      await sales.complete(order, actor, onAccountPayment(new Prisma.Decimal(1050)), null, invoice, new Date(), customer, tally ? 'BROUGHT_IN_FROM_TALLY' : 'COUNTER_SALE', tally);
+      return { published, stored, order };
+    };
+    const brought = await run({ origin: 'TALLY', tallyMasterId: 4711, tallyVoucherNo: 'CW-07044/26-27' }, { masterId: 4711, voucherNo: 'CW-07044/26-27' });
+    assert.deepStrictEqual(brought.published.map((p) => [p.payload.fromTally, p.payload.tallyMasterId]), [[true, 4711], [true, 4711]]);
+    assert.ok(brought.stored[0].tallyBroughtInAt instanceof Date, 'tallyBroughtInAt stamped');
+    const made = await run({});
+    assert.deepStrictEqual(made.published.map((p) => ['fromTally' in p.payload, 'tallyMasterId' in p.payload]), [[false, false], [false, false]]);
+    assert.strictEqual('tallyBroughtInAt' in made.stored[0], false);
+
+    // The API: origin on the detail and the list; the tallyOrigin block from origin
+    const row = (over: Record<string, unknown>): any => ({
+      id: 'ord-v', companyId: 'CTL', orderNo: 'ORD-2026-0441', status: OrderStatus.COMPLETED_COUNTER, subtotal: new Prisma.Decimal(0), cgstAmount: new Prisma.Decimal(0), sgstAmount: new Prisma.Decimal(0),
+      igstAmount: new Prisma.Decimal(0), extraCharges: new Prisma.Decimal(0), discountAmount: new Prisma.Decimal(0), roundOff: new Prisma.Decimal(0), grandTotal: new Prisma.Decimal(0),
+      amountReceived: new Prisma.Decimal(0), creditAmount: new Prisma.Decimal(0), creditAllowanceAmount: new Prisma.Decimal(0), creditReasons: [], discrepancyReasons: [], priceHoldReasons: [],
+      deliveryRequired: false, paymentMode: 'CREDIT', items: [], createdAt: new Date(), updatedAt: new Date(), tallyMasterId: null, tallyVoucherNo: null, tallyBroughtInAt: null, tallyBroughtInBy: null,
+      origin: 'CHOICE_ERP', ...over,
+    });
+    const app = row({});
+    assert.deepStrictEqual([(view(app) as any).origin, (view(app) as any).tallyOrigin, (summary(app) as any).origin], ['CHOICE_ERP', null, 'CHOICE_ERP']);
+    const fromTally = row({ origin: 'TALLY', tallyMasterId: 4711, tallyVoucherNo: 'CW-07044/26-27', tallyBroughtInBy: 'usr-sup' });
+    assert.deepStrictEqual([(view(fromTally) as any).origin, (summary(fromTally) as any).origin], ['TALLY', 'TALLY']);
+    assert.deepStrictEqual((view(fromTally) as any).tallyOrigin, { masterId: 4711, voucherNo: 'CW-07044/26-27', broughtInAt: null, broughtInBy: 'usr-sup' });
   });
 
   await check('The compliance call for a brought-in sale carries fromTally and Tally\'s number; an ordinary one does not', async () => {
@@ -1056,12 +1108,13 @@ async function main() {
     assert.doesNotMatch(health, /SERVICE_METADATA\.version/, 'the status and health routes never show the version');
   });
 
-  // Every GST rate the business uses (the owner, 18 Nov 2026), worked out by hand on one ₹10.10 line: half each as CGST and
+  // Every GST rate the business uses (the owner, 18 Nov 2026; 3% added 2 Dec 2026, D2-52), worked out by hand on one ₹10.10 line: half each as CGST and
   // SGST within the state, the whole as IGST across states, each rounded half up to the paisa
-  await check('every GST rate, 0, 5, 12, 18, 28 and 40%, splits into CGST and SGST or IGST to the paisa', () => {
-    assert.deepStrictEqual(GST_RATES, [0, 5, 12, 18, 28, 40]);
+  await check('every GST rate, 0, 3, 5, 12, 18, 28 and 40%, splits into CGST and SGST or IGST to the paisa', () => {
+    assert.deepStrictEqual(GST_RATES, [0, 3, 5, 12, 18, 28, 40]);
     const expected: Record<number, { half: string; igst: string }> = {
       0: { half: '0.00', igst: '0.00' },
+      3: { half: '0.15', igst: '0.30' },
       5: { half: '0.25', igst: '0.51' },
       12: { half: '0.61', igst: '1.21' },
       18: { half: '0.91', igst: '1.82' },
@@ -1076,7 +1129,7 @@ async function main() {
       assert.deepStrictEqual([across.cgstAmount.toFixed(2), across.sgstAmount.toFixed(2), across.igstAmount.toFixed(2)], ['0.00', '0.00', expected[rate].igst], `${rate}% across states`);
     }
     // One order with a line at each rate adds up line by line
-    const totals = orderTotals(GST_RATES.map((rate) => lineAmounts(1, '10.10', rate, false)));
+    const totals = orderTotals(GST_RATES.map((rate) => lineAmounts(1, '10.10', rate, false)), 0, 0, false);
     const tax = Object.values(expected).reduce((s, e) => s.plus(e.half).plus(e.half), new Prisma.Decimal(0));
     assert.strictEqual(totals.cgstAmount.plus(totals.sgstAmount).toFixed(2), tax.toFixed(2));
   });
@@ -1144,7 +1197,8 @@ async function main() {
     const updates = new Map<string, any>();
     const events: any[] = [];
     const tx = {
-      salesOrder: { updateMany: async (a: any) => { updates.set(a.where.id, a.data); return { count: 1 }; } },
+      $queryRaw: async () => [],
+      salesOrder: { updateMany: async (a: any) => { updates.set(a.where.id, a.data); return { count: 1 }; }, findUniqueOrThrow: async (a: any) => ({ ...rows.find((r) => r.id === a.where.id)! }) },
       orderAuditLog: { create: async (a: any) => a.data },
     };
     const prisma = { salesOrder: { findMany: async () => rows.map((r) => ({ ...r })) }, $transaction: async (fn: any) => fn(tx) };
@@ -1158,7 +1212,7 @@ async function main() {
         ]);
       },
     };
-    const workflow = new Workflow(prisma as any, new Lifecycle({ add: async (_tx: any, m: any) => { events.push(m); } } as any), {} as any, customers as any, {} as any, {} as any, {} as any);
+    const workflow = new Workflow(prisma as any, new Lifecycle({ add: async (_tx: any, m: any) => { events.push(m); } } as any), {} as any, customers as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     await workflow.handleTripReleased({
       tripId: 't1',
       tripNumber: 'TRIP-1',
@@ -1198,11 +1252,12 @@ async function main() {
     let stored: any = { id: 'o201', orderNo: 'ORD-2026-0201', status: OrderStatus.VERIFIED, invoiceNo: null, invoicedAt: null, invoiceDate: null, einvoice: null, ewayBill: null, items: [] };
     const writes: any[] = [];
     const tx = {
-      salesOrder: { updateMany: async (a: any) => { writes.push(a.data); stored = { ...stored, ...a.data }; return { count: 1 }; } },
+      $queryRaw: async () => [],
+      salesOrder: { updateMany: async (a: any) => { writes.push(a.data); stored = { ...stored, ...a.data }; return { count: 1 }; }, findUniqueOrThrow: async () => ({ ...stored }) },
       orderAuditLog: { create: async (a: any) => a.data },
     };
     const prisma = { salesOrder: { findUnique: async () => ({ ...stored }) }, $transaction: async (fn: any) => fn(tx) };
-    const workflow = new Workflow(prisma as any, new Lifecycle({ add: async () => undefined } as any), {} as any, {} as any, {} as any, {} as any, {} as any);
+    const workflow = new Workflow(prisma as any, new Lifecycle({ add: async () => undefined } as any), {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     const minted = (payload: any) => workflow.handleDocumentMinted({ eventType: 'DOCUMENT_MINTED', payload: { orderId: 'o201', docType: 'INV', docNo: 'CW-00201/26-27', irn: null, ackNo: null, ewbNo: null, einvoiceStatus: 'NOT_REQUIRED', ewayBillStatus: 'NOT_REQUIRED', isSandbox: true, ...payload } });
     // Numbered at 00:30 IST on Sunday 22 Nov 2026 (19:00 UTC on Saturday 21 Nov): the business date is the 22nd
     await minted({ invoicedAt: '2026-11-21T19:00:00.000Z', invoiceDate: '2026-11-22' });
@@ -1296,11 +1351,24 @@ async function main() {
 
     rows = [{ customer_id: 'c1', credit_days: 15, credit_cycle: null }, { customer_id: 'c2', credit_days: 0, credit_cycle: { kind: 'WEEKLY', periodEndDay: 6, payDay: 1 } }];
     const terms = await reader.creditTermsOf(['c1', 'c2', 'c1']);
-    assert.match(queries[2].sql, /SELECT customer_id, credit_days, credit_cycle FROM v_customer_credit_snapshot WHERE customer_id = ANY\(\$1::text\[\]\)/);
+    assert.match(queries[2].sql, /SELECT customer_id, credit_days, credit_cycle FROM v_customer_credit_snapshot WHERE customer_id = ANY\(\$1::uuid\[\]\)/);
     assert.deepStrictEqual(queries[2].params, [['c1', 'c2']]);
     assert.deepStrictEqual(terms.get('c1'), { creditDays: 15, creditCycle: null });
     assert.deepStrictEqual(terms.get('c2'), { creditDays: 0, creditCycle: { kind: 'WEEKLY', periodEndDay: 6, payDay: 1 } });
     await assert.rejects(reader.creditTermsOf(['c1', 'c3']), (e: any) => e.getResponse().error === 'CUSTOMER_NOT_FOUND');
+  });
+
+  await check("The desk's receivables come from receivables' v_receivables_summary, one row a book (0.2.0 Q4); no row is all zero", async () => {
+    const { CustomerReaderService } = await import('../src/infrastructure/readers/customer-reader.service');
+    const reader = new CustomerReaderService({ get: (_k: string, d?: string) => d } as any);
+    const queries: Array<{ sql: string; params: unknown[] }> = [];
+    let rows: any[] = [{ receivables: '1500.50', overdue_amount: '250.00', overdue_customers: '2' }];
+    (reader as any).pool = { query: async (sql: string, params: unknown[]) => { queries.push({ sql, params }); return { rows }; } };
+    assert.deepStrictEqual(await reader.receivablesSummary('CTL'), { receivables: 1500.5, overdueAmount: 250, overdueCustomers: 2 });
+    assert.strictEqual(queries[0].sql, 'SELECT receivables, overdue_amount, overdue_customers FROM v_receivables_summary WHERE company_id = $1');
+    assert.deepStrictEqual(queries[0].params, ['CTL']);
+    rows = [];
+    assert.deepStrictEqual(await reader.receivablesSummary('FS'), { receivables: 0, overdueAmount: 0, overdueCustomers: 0 });
   });
 
   await check('A deactivated customer: a new order, a draft moved to them and a counter sale are 409 CUSTOMER_INACTIVE in plain words; orders already placed go on', async () => {
@@ -1343,10 +1411,109 @@ async function main() {
     await assert.rejects(placed.counterComplete(actor, 'tok', 'CTL', 'o2', { components: [], creditAmount: 0 } as any), isPassed);
   });
 
-  await check('v_tally_sales appends due_date, the stored due date, as its last column', () => {
+  await check('Place of supply (0.2.0 D2-48): the customer\'s state, never the company\'s in its place; none is 409 CUSTOMER_STATE_MISSING on an order, a draft, a counter sale and a preview', async () => {
+    const { CounterSalesService } = await import('../src/modules/orders/counter-sales.service');
+    const { placeOfSupplyOf } = await import('../src/modules/orders/channel-policy');
+    let stateCode = '';
+    const customerReader = {
+      getCreditSnapshot: async (id: string): Promise<any> => ({
+        customerId: id, name: 'Hotel Sea Pearl', companyId: 'CTL', channel: 'INSTITUTIONAL', priceLevelCode: null, stateCode, creditDays: 30, creditCycle: null, active: true, minShelfLifeDays: 0,
+      }),
+      customerPrices: NO_PRICES,
+    };
+    const passed = new Error('past the place of supply');
+    const settings = { getSettings: async () => ({ companyStateCode: '32', settingsVersion: 1 }) };
+    const pricing: any = { assertLevel: async () => { throw passed; }, check: async () => { throw passed; } };
+    const missing = (e: any) => {
+      assert.strictEqual(e.getStatus?.(), 409, String(e));
+      assert.deepStrictEqual(e.getResponse(), {
+        error: 'CUSTOMER_STATE_MISSING',
+        message: "Hotel Sea Pearl has no state on the customer master, so the place of supply is not known. Set the customer's state first.",
+        details: { customerId: 'c1' },
+      });
+      return true;
+    };
+    const draft = { id: 'o1', orderNo: 'ORD-2026-0001', companyId: 'CTL', customerId: 'c1', status: OrderStatus.DRAFT, tallyMasterId: null, items: [] };
+    const orders = new OrdersService({ salesOrder: { findFirst: async () => ({ ...draft }) } } as any, customerReader as any, {} as any, {} as any, {} as any, pricing, settings as any, {} as any);
+    const form = (over: Record<string, unknown> = {}): any => ({ customerId: 'c1', items: [{ itemId: 'i1', godownId: 'g1', quantity: 1 }], deliveryRequired: true, submitToInventory: false, paymentMode: 'CREDIT', ...over });
+    const counter = new CounterSalesService({} as any, {} as any, {} as any, customerReader as any, {} as any, pricing, orders, settings as any, {} as any);
+    const runs = [
+      () => orders.createOrder(actor, 'tok', 'CTL', form()),
+      () => orders.createOrder(actor, 'tok', 'CTL', form({ orderId: 'o1' })),
+      () => counter.counterSale(actor, 'tok', 'CTL', { order: form(), payment: { components: [], creditAmount: 0 } } as any),
+    ];
+    for (const run of runs) await assert.rejects(run, missing);
+    // The preview reads the pricing level first, so it is checked with the level read passing
+    const previewPricing: any = { assertLevel: async () => undefined, check: async () => { throw passed; } };
+    const previewHold = new OrderPriceHoldService({} as any, {} as any, previewPricing, customerReader as any, {} as any, settings as any, {} as any);
+    await assert.rejects(previewHold.preview('CTL', { customerId: 'c1', items: [] } as any, false), missing);
+    // Spaces are no state either; a real state goes on past the check
+    stateCode = '  ';
+    await assert.rejects(orders.createOrder(actor, 'tok', 'CTL', form()), missing);
+    stateCode = '29';
+    for (const run of runs) await assert.rejects(run, (e: any) => e === passed);
+    await assert.rejects(previewHold.preview('CTL', { customerId: 'c1', items: [] } as any, false), (e: any) => e === passed);
+    assert.strictEqual(placeOfSupplyOf({ customerId: 'c1', name: 'Hotel Sea Pearl', stateCode: '29' }), '29');
+  });
+
+  await check('v_tally_sales appends due_date, then the Ship to (0.2.0 D2-52) as its last columns', () => {
     const views = readFileSync(join(process.cwd(), 'prisma', 'sql', 'contract-views.sql'), 'utf8').replace(/\r/g, '');
     const sales = /CREATE OR REPLACE VIEW v_tally_sales AS([\s\S]*?);/.exec(views)![1];
-    assert.match(sales, /AS tally_brought_in_by,\n(\s+--[^\n]*\n)+\s+o\."dueDate"\s+AS due_date\nFROM sales_orders o\nWHERE o\."invoiceNo" IS NOT NULL$/);
+    const shipTo = 'o\\."shipToName"\\s+AS ship_to_name,\\s+o\\."shipToAddress"\\s+AS ship_to_address,\\s+o\\."shipToCity"\\s+AS ship_to_city,\\s+o\\."shipToPincode"\\s+AS ship_to_pincode,\\s+o\\."shipToStateCode"\\s+AS ship_to_state_code,\\s+o\\."shipToGstin"\\s+AS ship_to_gstin,\\s+o\\."thirdPartyDelivery"\\s+AS third_party_delivery';
+    // then changed_at (0.2.0 piece 12, tally-sync's scan), then the core columns of every Tally voucher view, last (0.2.0 piece 13)
+    const core = `'choice-erp:' \\|\\| o\\."companyId" \\|\\| ':SALES:' \\|\\| o\\.id::text AS erp_ref,\\n\\s+'SALES'::text\\s+AS voucher_kind,\\n\\s+o\\."tallyVersion"\\s+AS version,\\n\\s+o\\."invoicedAt"\\s+AS invoiced_at,\\n\\s+o\\."invoiceNo"\\s+AS tally_number`;
+    assert.match(sales, new RegExp(`AS tally_brought_in_by,\\n(\\s+--[^\\n]*\\n)+\\s+o\\."dueDate"\\s+AS due_date,\\n(\\s+--[^\\n]*\\n)+\\s+${shipTo},\\n(\\s+--[^\\n]*\\n)+\\s+o\\."tallyChangedAt" AS changed_at,\\n(\\s+--[^\\n]*\\n)+\\s+${core}\\nFROM sales_orders o\\nWHERE o\\."invoicedAt" IS NOT NULL$`));
+    // v_dispatch_orders (compliance's order view) appends the same after channel_key: no column moves
+    const dispatch = /CREATE OR REPLACE VIEW v_dispatch_orders AS([\s\S]*?);/.exec(views)![1];
+    assert.match(dispatch, new RegExp(`o\\.channel\\s+AS channel_key,\\n(\\s+--[^\\n]*\\n)+\\s+${shipTo}\\nFROM sales_orders o$`));
+  });
+
+  await check('Place of supply (0.2.0 D2-52, D8): the Ship to state, the ledger state with third party delivery or without a Ship to; missing values refused', async () => {
+    const { placeOfSupplyOf, shipToData, NO_SHIP_TO, deliveryOf, shipToChanged, shipToInputOf } = await import('../src/modules/orders/channel-policy');
+    const customer = { customerId: 'c1', name: 'Hotel Sea Pearl', stateCode: '32' };
+    // No Ship to: the customer's state
+    assert.strictEqual(placeOfSupplyOf(customer), '32');
+    assert.strictEqual(placeOfSupplyOf(customer, { shipToStateCode: null, thirdPartyDelivery: false }), '32');
+    // A Ship to in Karnataka, no tick: the goods' movement ends there (section 10(1)(a)), so 29 and inter-state against 32
+    assert.strictEqual(placeOfSupplyOf(customer, { shipToStateCode: '29' }), '29');
+    // Third party delivery ticked: the customer's ledger state (section 10(1)(b)), whatever the Ship to's
+    assert.strictEqual(placeOfSupplyOf(customer, { shipToStateCode: '29', thirdPartyDelivery: true }), '32');
+    assert.strictEqual(placeOfSupplyOf({ ...customer, stateCode: '33' }, { shipToStateCode: '32', thirdPartyDelivery: true }), '33');
+    // Refused, never defaulted: a tick with no Ship to, a state the GST list does not have, a customer with no state
+    assert.throws(() => placeOfSupplyOf(customer, { thirdPartyDelivery: true }), (e: any) => e.getResponse().error === 'SHIP_TO_INVALID');
+    assert.throws(() => placeOfSupplyOf(customer, { shipToStateCode: '99' }), (e: any) => e.getResponse().error === 'SHIP_TO_INVALID');
+    assert.throws(() => placeOfSupplyOf({ ...customer, stateCode: '' }), (e: any) => e.getResponse().error === 'CUSTOMER_STATE_MISSING');
+    assert.throws(() => placeOfSupplyOf({ ...customer, stateCode: ' ' }, { shipToStateCode: '29', thirdPartyDelivery: true }), (e: any) => e.getResponse().error === 'CUSTOMER_STATE_MISSING');
+    // A Ship to as stored: trimmed, the GSTIN of the Ship to's own state, the tick only with a Ship to
+    const ship = { name: ' Lake View Kitchen ', address: '4 Ring Road', city: 'Bengaluru', pincode: '560001', stateCode: '29', gstin: '29bbbbb1111b1zj' };
+    const stored = shipToData(ship, false);
+    assert.deepStrictEqual(stored, { shipToName: 'Lake View Kitchen', shipToAddress: '4 Ring Road', shipToCity: 'Bengaluru', shipToPincode: '560001', shipToStateCode: '29', shipToGstin: '29BBBBB1111B1ZJ', thirdPartyDelivery: false });
+    assert.deepStrictEqual(shipToData(null, false), NO_SHIP_TO);
+    assert.throws(() => shipToData(null, true), (e: any) => e.getResponse().error === 'SHIP_TO_INVALID');
+    assert.throws(() => shipToData({ ...ship, gstin: '32BBBBB1111B1Z6' }, false), (e: any) => e.getResponse().error === 'SHIP_TO_INVALID' && /state 32, not 29/.test(e.getResponse().message));
+    assert.strictEqual(placeOfSupplyOf(customer, deliveryOf(stored)), '29');
+    assert.strictEqual(placeOfSupplyOf(customer, deliveryOf(shipToData(ship, true))), '32');
+    // An edit that clears the Ship to, or changes only the tick, is a change; one that sends the same is not
+    assert.ok(shipToChanged(stored, NO_SHIP_TO) && shipToChanged(stored, shipToData(ship, true)) && !shipToChanged(stored, shipToData(shipToInputOf(stored), false)));
+  });
+
+  await check('ShipToDto: a 6-digit pincode, a GST state code, a GSTIN with its check digit; the order DTOs take it', async () => {
+    const { plainToInstance } = await import('class-transformer');
+    const { validate } = await import('class-validator');
+    const { CreateOrderDto, AdjustOrderDto, ShipToDto } = await import('../src/modules/orders/dto/order.dto');
+    const errorsOf = async (cls: any, body: object) => (await validate(plainToInstance(cls, body) as object)).map((e) => e.property);
+    const ok = { name: 'Lake View Kitchen', address: '4 Ring Road', city: 'Bengaluru', pincode: '560001', stateCode: '29' };
+    assert.deepStrictEqual(await errorsOf(ShipToDto, ok), []);
+    assert.deepStrictEqual(await errorsOf(ShipToDto, { ...ok, gstin: '29BBBBB1111B1ZJ' }), []);
+    assert.deepStrictEqual(await errorsOf(ShipToDto, { ...ok, pincode: '56001' }), ['pincode']);
+    assert.deepStrictEqual(await errorsOf(ShipToDto, { ...ok, pincode: '056001' }), ['pincode']);
+    assert.deepStrictEqual(await errorsOf(ShipToDto, { ...ok, stateCode: '99' }), ['stateCode']);
+    assert.deepStrictEqual(await errorsOf(ShipToDto, { ...ok, gstin: '29BBBBB1111B1Z7' }), ['gstin']);
+    assert.deepStrictEqual(await errorsOf(ShipToDto, { ...ok, name: '  ' }), ['name']);
+    const order = { customerId: 'c1', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: false, items: [{ itemId: 'i1', godownId: 'g1', quantity: 1, unitPrice: 10 }] };
+    assert.ok(!(await errorsOf(CreateOrderDto, { ...order, shipTo: ok, thirdPartyDelivery: true })).includes('shipTo'));
+    assert.ok((await errorsOf(CreateOrderDto, { ...order, shipTo: { ...ok, pincode: 'x' } })).includes('shipTo'));
+    assert.ok(!(await errorsOf(AdjustOrderDto, { adjustedItems: order.items, resubmitToInventory: false, shipTo: null })).includes('shipTo'));
   });
 
   // --- S2 (release 0.1.0): the supervisor's credit allowance (S2-CREDIT.md 3.7; S2-BUILD-CONTRACT.md section 7; D-C5, D-C6) -----
@@ -1419,8 +1586,9 @@ async function main() {
    * A fake database for the allowance and the order paths that use it, with the real services over it. Each transaction is rolled
    * back when its callback throws; the day row's conditional update is decided in one step, as PostgreSQL decides it per row.
    */
-  function allowanceWorld(init: { allowances?: any[]; days?: any[]; uses?: any[]; orders?: any[]; customer?: Record<string, any> } = {}) {
+  function allowanceWorld(init: { allowances?: any[]; days?: any[]; uses?: any[]; orders?: any[]; customer?: Record<string, any>; counterReceipt?: any } = {}) {
     const state = {
+      counterReceiptAsks: [] as [string, string][],
       allowances: init.allowances ?? [],
       days: init.days ?? [],
       uses: init.uses ?? [],
@@ -1579,14 +1747,22 @@ async function main() {
       },
     };
     const lifecycle = new Lifecycle({ add: async (_tx: any, m: any) => { state.events.push(m); } } as any);
-    const customerReader = { getCreditSnapshot: async (id: string) => alCustomer({ customerId: id, ...(id === 'c-other' ? { companyId: 'FS' } : {}), ...(init.customer ?? {}) }) };
+    const customerReader = {
+      getCreditSnapshot: async (id: string) => alCustomer({ customerId: id, ...(id === 'c-other' ? { companyId: 'FS' } : {}), ...(init.customer ?? {}) }),
+      // receivables' v_receipts: the order's counter receipt still standing, asked by a cancel (bug 9). A function stands for a failed read
+      activeCounterReceipt: async (companyId: string, orderId: string) => {
+        state.counterReceiptAsks.push([companyId, orderId]);
+        if (typeof init.counterReceipt === 'function') return init.counterReceipt();
+        return init.counterReceipt ?? null;
+      },
+    };
     const settings = { getSettings: async () => alRules, liveDocuments: async () => [] };
     const pricing = { assertLevel: async () => undefined, priceOrder: async (_ctx: any, items: any[]) => alPriced(items), assertStock: async () => undefined, checkSavedOrder: async () => alPriced([]).check };
     const staffReader = { namesOf: async (ids: string[]) => new Map(ids.filter((id) => id === 'usr-sup').map((id) => [id, 'Supervisor Asha'] as [string, string])) };
     const allowances = new CreditAllowanceService(prisma, lifecycle, customerReader as any, staffReader as any);
     allowances.now = () => clock.now;
     const orders = new OrdersService(prisma, customerReader as any, {} as any, {} as any, lifecycle, pricing as any, settings as any, allowances);
-    const workflow = new Workflow(prisma, lifecycle, orders, customerReader as any, {} as any, settings as any, allowances);
+    const workflow = new Workflow(prisma, lifecycle, orders, customerReader as any, {} as any, settings as any, allowances, { isReleasing: async () => false } as any);
     const priceHold = new OrderPriceHoldService(prisma, lifecycle, pricing as any, customerReader as any, orders, settings as any, allowances);
     const counter = new Counter(prisma, {} as any, {} as any, customerReader as any, lifecycle, pricing as any, orders, settings as any, allowances);
     const notes = () => state.audits.map((a) => a.note as string);
@@ -1721,6 +1897,37 @@ async function main() {
       (e: any) => errorIs('CREDIT_BLOCKED', 409)(e) && /retry POST \/orders\/o1\/counter-complete/.test(e.getResponse().message),
     );
     assert.deepStrictEqual([w.order('o1').status, w.used('al-1', '2026-11-22'), w.state.uses.length, w.state.events.length], [OrderStatus.VERIFIED, '100', 0, 0]);
+  });
+
+  await check('A cancel is refused while a counter receipt of the order stands (bug 9): nothing moves; reversed or none, it cancels; a failed read refuses', async () => {
+    // Draft, pickup and delivery orders alike: receivables' counter-receipt route takes money for any order of the book and customer
+    for (const over of [{ status: OrderStatus.DRAFT, deliveryRequired: false }, { status: OrderStatus.VERIFIED, deliveryRequired: false }, { status: OrderStatus.PENDING_INVENTORY, deliveryRequired: true }]) {
+      const draft = alOrder({ ...over, grandTotal: amt(105) });
+      for (const receipt of [{ id: 'r-9', receiptNo: 'RCT-00009/26-27', total: 3 }, { id: 'r-10', receiptNo: null, total: 105 }]) {
+        const w = allowanceWorld({ orders: [draft], counterReceipt: receipt });
+        await assert.rejects(w.workflow.cancelOrder(billing, 'CTL', 'o1', { reason: 'Customer changed mind' }), (e: any) => {
+          const body = e.getResponse();
+          assert.deepStrictEqual([e.getStatus(), body.error, body.details], [409, 'ORDER_HAS_COUNTER_RECEIPT', { orderId: 'o1', receiptId: receipt.id, receiptNo: receipt.receiptNo }]);
+          const named = receipt.receiptNo ?? '(not numbered yet)';
+          assert.strictEqual(body.message, `${draft.orderNo} has counter receipt ${named} for ₹${receipt.total.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}: the money is taken. Finish the sale at the counter instead of cancelling it.`);
+          return true;
+        });
+        assert.deepStrictEqual([w.order('o1').status, w.order('o1').cancelledAt ?? null, w.state.events.length, w.state.counterReceiptAsks], [over.status, null, 0, [['CTL', 'o1']]]);
+      }
+      // None standing (none taken, or reversed: the view's status filter): it cancels as before
+      const free = allowanceWorld({ orders: [alOrder({ ...over, grandTotal: amt(105) })], counterReceipt: null });
+      await free.workflow.cancelOrder(billing, 'CTL', 'o1', { reason: 'Customer changed mind' });
+      assert.deepStrictEqual([free.order('o1').status, free.state.events.map((m: any) => m.eventType ?? m.type ?? m.topic).length > 0], [OrderStatus.CANCELLED, true]);
+    }
+    // receivables cannot be read: the cancel is refused (503 from the reader), never guessed
+    const { ServiceUnavailableException: Unavailable } = await import('@nestjs/common');
+    const down = allowanceWorld({ orders: [alOrder({ status: OrderStatus.DRAFT, deliveryRequired: false })], counterReceipt: () => { throw new Unavailable({ error: 'DOWNSTREAM_UNAVAILABLE', message: 'Receipts cannot be read just now' }); } });
+    await assert.rejects(down.workflow.cancelOrder(billing, 'CTL', 'o1', { reason: 'Customer changed mind' }), (e: any) => e.getStatus() === 503);
+    assert.strictEqual(down.order('o1').status, OrderStatus.DRAFT);
+    // An order that may not be cancelled at all is refused for its state first: receivables is not asked
+    const done = allowanceWorld({ orders: [alOrder({ status: OrderStatus.DELIVERED, deliveryRequired: true })], counterReceipt: { id: 'r-9', receiptNo: 'RCT-1', total: 3 } });
+    await assert.rejects(done.workflow.cancelOrder(billing, 'CTL', 'o1', { reason: 'x' }), (e: any) => e.getStatus() === 409 && e.getResponse().error !== 'ORDER_HAS_COUNTER_RECEIPT');
+    assert.deepStrictEqual(done.state.counterReceiptAsks, []);
   });
 
   await check('Give-back: cancelled the same business day returns the use, credit and price rejections too; a later day returns nothing', async () => {
@@ -1939,7 +2146,7 @@ async function main() {
       'CREATE TABLE "credit_allowances" (',
       'CREATE TABLE "credit_allowance_days" (',
       'CREATE TABLE "credit_allowance_uses" (',
-      '"creditAllowanceId" TEXT,',
+      '"creditAllowanceId" UUID,',
       '"creditAllowanceAmount" DECIMAL(12,2) NOT NULL DEFAULT 0,',
       'CREATE UNIQUE INDEX "credit_allowance_days_allowanceId_businessDate_key" ON "credit_allowance_days"("allowanceId", "businessDate");',
       'CREATE UNIQUE INDEX "credit_allowance_uses_allowanceId_orderId_businessDate_kind_key" ON "credit_allowance_uses"("allowanceId", "orderId", "businessDate", "kind");',
@@ -2053,7 +2260,7 @@ async function main() {
     const { sql, params } = statements[0];
     assert.match(sql, /FROM v_batch_costs/);
     // Unexpired stock with something free; a batch the line chose or the order holds (A7) comes whatever its stock or expiry
-    assert.match(sql, /company_id = \$1 AND item_id = ANY\(\$2::text\[\]\)\s+AND \(\(expiry_date > \$3::date AND qty_free > 0\) OR batch_id = ANY\(\$4::text\[\]\)\)/);
+    assert.match(sql, /company_id = \$1 AND item_id = ANY\(\$2::uuid\[\]\)\s+AND \(\(expiry_date > \$3::date AND qty_free > 0\) OR batch_id = ANY\(\$4::uuid\[\]\)\)/);
     assert.match(sql, /expiry_date::text AS expiry_date/);
     assert.match(sql, /ORDER BY item_id, expiry_date, batch_id\s+LIMIT 2000/);
     assert.deepStrictEqual(params, ['CTL', ['itm-oil', 'itm-rice'], bcToday, ['b-chosen']]);
@@ -2459,10 +2666,10 @@ async function main() {
     const moves: any[] = [];
     const prisma: any = {
       salesOrder: { findUnique: async () => order },
-      $transaction: async (fn: any) => fn({ orderItem: { update: async (a: any) => updates.push(a) }, orderCheck: { upsert: async () => undefined } }),
+      $transaction: async (fn: any) => fn({ orderItem: { update: async (a: any) => updates.push(a) }, orderCheck: { upsert: async () => undefined }, orderIssue: { createMany: async () => ({ count: 1 }) } }),
     };
     const lifecycle: any = { transition: async (_tx: any, _o: any, next: string, _a: any, note: string, data: any) => moves.push({ next, note, data }) };
-    const workflow = new Workflow7(prisma, lifecycle, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const workflow = new Workflow7(prisma, lifecycle, {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     await workflow.handleInventoryDiscrepancy({
       orderId: 'ord-a7',
       flaggedBy: 'usr-godown',
@@ -2489,9 +2696,9 @@ async function main() {
     const updates: any[] = [];
     const prisma: any = {
       salesOrder: { findUnique: async () => order },
-      $transaction: async (fn: any) => fn({ orderItem: { update: async (a: any) => updates.push(a) }, orderCheck: { upsert: async () => undefined } }),
+      $transaction: async (fn: any) => fn({ orderItem: { update: async (a: any) => updates.push(a) }, orderCheck: { upsert: async () => undefined }, orderIssue: { createMany: async () => ({ count: 1 }) } }),
     };
-    const workflow = new Workflow7(prisma, { transition: async () => undefined } as any, {} as any, {} as any, {} as any, {} as any, {} as any);
+    const workflow = new Workflow7(prisma, { transition: async () => undefined } as any, {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any);
     await workflow.handleInventoryDiscrepancy({
       orderId: 'ord-a7',
       flaggedBy: 'usr-godown',
@@ -2526,7 +2733,7 @@ async function main() {
       $transaction: async (fn: any) => fn({ orderItem: { updateMany: async () => ({ count: 1 }) }, creditOverride: { updateMany: async () => ({ count: 0 }) } }),
     };
     const lifecycle: any = { transition: async (_tx: any, _o: any, next: string, _a: any, note: string, data: any) => moves.push({ next, note, data }), publish: async () => undefined };
-    await new Workflow7(prisma, lifecycle, {} as any, {} as any, {} as any, {} as any, {} as any).handleReservationFailed({ orderId: 'ord-a7', reason: said, reasonCode: 'SHELF_LIFE_SHORT' });
+    await new Workflow7(prisma, lifecycle, {} as any, {} as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any).handleReservationFailed({ orderId: 'ord-a7', reason: said, reasonCode: 'SHELF_LIFE_SHORT' });
     assert.strictEqual(moves[0].next, OrderStatus.DRAFT);
     assert.ok(moves[0].note.startsWith("RESERVATION_FAILED: Not enough stock has the customer's minimum shelf life left. "));
     assert.match(moves[0].data.discrepancyNote, /^Not enough stock has the customer's minimum shelf life left\. .*10 short\. Choose a batch/);
@@ -2537,7 +2744,7 @@ async function main() {
     assert.ok(sql.includes(`CREATE TYPE "DiscrepancyReason" AS ENUM ('DAMAGED', 'SHORTAGE', 'WRONG_BRAND', 'EXPIRED', 'WRONG_BATCH');`));
     assert.ok(!sql.slice(sql.indexOf('-- CreateExtension')).includes('WRONG_BRAND_BATCH'), 'only the header names the old value');
     const table = (name: string) => new RegExp(`CREATE TABLE "${name}" \\(([\\s\\S]*?)\\n\\);`).exec(sql)![1];
-    for (const column of ['"chosenBatchId" TEXT,', '"shelfNote" TEXT,', '"pickedBatchId" TEXT,', '"pickedBatchNumber" TEXT,', '"pickedLot" INTEGER,']) assert.ok(table('order_items').includes(column), column);
+    for (const column of ['"chosenBatchId" UUID,', '"shelfNote" TEXT,', '"pickedBatchId" UUID,', '"pickedBatchNumber" TEXT,', '"pickedLot" INTEGER,']) assert.ok(table('order_items').includes(column), column);
     assert.ok(table('sales_orders').includes('"minShelfLifeDays" INTEGER NOT NULL DEFAULT 0,'));
   });
 
@@ -2654,7 +2861,8 @@ async function main() {
     const events: any[] = [];
     let inTx = false;
     const tx = {
-      salesOrder: { updateMany: async () => ({ count: 1 }) },
+      $queryRaw: async () => [],
+      salesOrder: { updateMany: async () => ({ count: 1 }), findUniqueOrThrow: async (a: any) => ({ ...rows.find((r) => r.id === a.where.id)! }) },
       orderAuditLog: { create: async (a: any) => a.data },
     };
     const prisma = {
@@ -2662,7 +2870,7 @@ async function main() {
       $transaction: async (fn: any) => { inTx = true; try { return await fn(tx); } finally { inTx = false; } },
     };
     const lifecycle = new Lifecycle9({ add: async (_tx: any, m: any) => { assert.ok(inTx, 'added inside the transaction'); events.push(m); } } as any);
-    await new Workflow9(prisma as any, lifecycle, {} as any, { creditTermsOf: async () => new Map() } as any, {} as any, {} as any, {} as any).handleTripReleased({
+    await new Workflow9(prisma as any, lifecycle, {} as any, { creditTermsOf: async () => new Map() } as any, {} as any, {} as any, {} as any, { isReleasing: async () => false } as any).handleTripReleased({
       tripId: 't9', tripNumber: 'TRIP-9', releasedBy: 'usr-dsp', releasedAt: '2026-11-30T19:00:00.000Z',
       orders: ['o1', 'o2', 'o3', 'o4'].map((id) => ({ orderId: id, invoiceNo: `CW-${id}`, grandTotal: 100 })),
     } as any);
@@ -2715,7 +2923,7 @@ async function main() {
 
   // A10: claim tags
   const invoiced9 = (over: Record<string, unknown> = {}) => ({
-    id: 'o10', orderNo: 'ORD-10', companyId: 'CTL', status: OrderStatus.DELIVERED, invoiceNo: 'CW-00010/26-27', invoiceDate: new Date('2026-11-22T00:00:00.000Z'),
+    id: 'o10', orderNo: 'ORD-10', companyId: 'CTL', status: OrderStatus.DELIVERED, invoiceNo: 'CW-00010/26-27', invoicedAt: new Date('2026-11-21T19:00:00.000Z'), invoiceDate: new Date('2026-11-22T00:00:00.000Z'),
     releasedAt: new Date('2026-11-21T19:00:00.000Z'), customerId: 'c1', customerName: 'Hotel Sea Pearl', items: [line9({ id: 'oi-10', orderId: 'o10' }), line9({ id: 'oi-11', orderId: 'o10', itemId: 'item-2', itemName: 'Oil 15L' })],
     ...over,
   });
@@ -2779,7 +2987,7 @@ async function main() {
   });
 
   await check('A10 refusals: an order not invoiced (minted but not released, or cancelled) is 409 ORDER_NOT_INVOICED for tag, untag and the prefill; an unknown line is 404; an unknown supplier is 422 and nothing is written', async () => {
-    for (const over of [{ releasedAt: null }, { invoiceNo: null, invoiceDate: null, releasedAt: null, status: OrderStatus.VERIFIED }, { status: OrderStatus.CANCELLED }]) {
+    for (const over of [{ releasedAt: null }, { invoiceNo: null, invoicedAt: null, invoiceDate: null, releasedAt: null, status: OrderStatus.VERIFIED }, { status: OrderStatus.CANCELLED }]) {
       const { service, claims } = claimWorld(invoiced9(over));
       await assert.rejects(service.tag(bil, 'CTL', 'o10', null, { expectedAmount: 10 } as any), (e: any) => e.getResponse().error === 'ORDER_NOT_INVOICED' && e.getStatus() === 409);
       await assert.rejects(service.untag(bil, 'CTL', 'o10', null), (e: any) => e.getResponse().error === 'ORDER_NOT_INVOICED');
@@ -2815,7 +3023,13 @@ async function main() {
     await write('ASSIGNED_TO_VEHICLE: again');
     assert.deepStrictEqual(stamps(), [5000, 8000], 'a later submission keeps the first; a recheck moves the verification');
     const views = readFileSync(join(process.cwd(), 'prisma', 'sql', 'contract-views.sql'), 'utf8').replace(/\r/g, '');
-    assert.match(views, /AS credit_allowance_amount,\n(?:\s+--[^\n]*\n)+\s+o\."submittedAt"\s+AS submitted_at,\n\s+o\."verifiedAt"\s+AS verified_at,\n\s+o\."releasedAt"\s+AS released_at\nFROM sales_orders o;/);
+    assert.match(views, /AS credit_allowance_amount,\n(?:\s+--[^\n]*\n)+\s+o\."submittedAt"\s+AS submitted_at,\n\s+o\."verifiedAt"\s+AS verified_at,\n\s+o\."releasedAt"\s+AS released_at,\n(?:\s+--[^\n]*\n)+\s+o\."tallyChangedAt"\s+AS changed_at,\n(?:\s+--[^\n]*\n)+\s+o\.channel\s+AS channel_key,\n\s+o\.status\s+AS status_key\nFROM sales_orders o;/);
+    // 0.2.0 step 5-15 (Q16): no view filters on a ::text cast of the status; the order views a reader filters carry the raw keys
+    assert.ok(!/status::text (IN|<>|=)/.test(views), 'every status filter is on the enum');
+    for (const [view, keys] of [['v_analytics_order_lines', ['channel_key']], ['v_analytics_order_trail', ['from_status_key', 'to_status_key']], ['v_analytics_credit_overrides', ['status_key']]] as const) {
+      const body = new RegExp(`CREATE OR REPLACE VIEW ${view} AS([\\s\\S]*?);`).exec(views)![1];
+      for (const key of keys) assert.match(body, new RegExp(`AS ${key}\\nFROM|AS ${key},`), `${view}.${key}`);
+    }
   });
 
   await check('P6 claim brand: an active brand of the list, its name kept with the tag; unknown (or a category), inactive and merged are 422, each saying which and, merged, what to choose; nothing is written; a tag without one keeps neither', async () => {
@@ -2972,11 +3186,11 @@ async function main() {
     assert.deepStrictEqual(await proc.supplier('CTL', 'sup-001'), { name: 'Kerala', active: false });
     assert.deepStrictEqual(sql, [
       ['SELECT DISTINCT batch_id FROM v_sale_line_cost WHERE company_id = $1 AND order_id = $2 AND order_item_id = $3', ['CTL', 'o10', 'oi-10']],
-      ['SELECT batch_id, grn_line_id, origin FROM v_batch_origin WHERE batch_id = ANY($1::text[])', [['b1']]],
+      ['SELECT batch_id, grn_line_id, origin FROM v_batch_origin WHERE batch_id = ANY($1::uuid[])', [['b1']]],
       ["SELECT t.name, t.active, t.merged_into_id, s.name AS merged_into_name FROM v_item_taxa t LEFT JOIN v_item_taxa s ON s.taxon_id = t.merged_into_id WHERE t.taxon_id = $1 AND t.kind = 'BRAND'", ['brand-dup']],
       ['SELECT DISTINCT batch_id FROM v_sale_line_cost WHERE company_id = $1 AND order_id = $2', ['CTL', 'o10']],
-      ['SELECT item_id, brand_id, brand FROM v_analytics_items WHERE item_id = ANY($1::text[])', [['item-1', 'item-2']]],
-      ['SELECT grn_line_id, grn_id, grn_no, supplier_id, supplier_name, received_on FROM v_grn_line_suppliers WHERE grn_line_id = ANY($1::text[]) AND company_id = $2', [['gl-1'], 'CTL']],
+      ['SELECT item_id, brand_id, brand FROM v_analytics_items WHERE item_id = ANY($1::uuid[])', [['item-1', 'item-2']]],
+      ['SELECT grn_line_id, grn_id, grn_no, supplier_id, supplier_name, received_on FROM v_grn_line_suppliers WHERE grn_line_id = ANY($1::uuid[]) AND company_id = $2', [['gl-1'], 'CTL']],
       ['SELECT name, active FROM v_supplier_directory WHERE supplier_id = $1 AND company_id = $2', ['sup-001', 'CTL']],
     ]);
     // An outage is a clean 503, never a guess
@@ -3046,7 +3260,7 @@ async function main() {
       'CREATE INDEX "order_claims_companyId_taggedAt_id_idx" ON "order_claims"("companyId", "taggedAt", "id");',
       'CREATE INDEX "order_claims_companyId_supplierId_taggedAt_id_idx" ON "order_claims"("companyId", "supplierId", "taggedAt", "id");',
       'CREATE INDEX "order_claims_companyId_brandId_taggedAt_id_idx" ON "order_claims"("companyId", "brandId", "taggedAt", "id");',
-      `ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_key" CHECK (("orderItemId" IS NOT NULL AND id = "orderItemId") OR ("orderItemId" IS NULL AND id = 'order:' || "orderId"));`,
+      `ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_key" CHECK (("orderItemId" IS NOT NULL AND id = "orderItemId"::text) OR ("orderItemId" IS NULL AND id = 'order:' || "orderId"));`,
       'ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_expected_amount_positive" CHECK ("expectedAmount" > 0);',
     ]) assert.ok(sql.includes(line), line);
     const views = readFileSync(join(process.cwd(), 'prisma', 'sql', 'contract-views.sql'), 'utf8').replace(/\r/g, '');

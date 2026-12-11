@@ -16,12 +16,15 @@ import {
   Max,
   Min,
   MaxLength,
+  ValidateBy,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { DiscountReason, OrderPriority, OrderStatus, OverrideStatus, RateReason, SalesChannel } from '@prisma/client';
+import { CreditStatus, DiscountReason, DiscrepancyReason, OrderPriority, OrderStatus, OverrideStatus, RateReason, SalesChannel } from '@prisma/client';
 import { PaginationQueryDto } from '../../../common/dto/pagination.dto';
 import { BusinessDate, CsvIn, Cursor, FilterId, SAFE_ID, SearchText, SortBy, SortOrder } from '../../../common/dto/list-query';
-import { PAYMENT_MODES } from '../../../common/constants/business.constants';
+import { CUSTOMER_TYPES, PAYMENT_MODES } from '../../../common/constants/business.constants';
+import { isGstStateCode } from '../../../common/utils/gst-states.util';
+import { isValidGstin } from '../../../common/utils/gstin.util';
 
 /** The code of a price level (inventory's price_levels); whether the book has it is the service's 404 (P6e). */
 const LEVEL_CODE = /^[A-Z][A-Z0-9_]{1,29}$/;
@@ -88,6 +91,59 @@ export class OrderLineDto {
   shelfNote?: string | null;
 }
 
+const trimmed = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+
+/**
+ * A Ship to (0.2.0 D2-52, D8): where the goods go, when it is not the customer's ledger address. With "third party delivery"
+ * (thirdPartyDelivery on the order) the place of supply stays the customer's state (IGST Act section 10(1)(b)); without it the
+ * Ship to's state is the place of supply. The service checks the GSTIN's state against stateCode (400 SHIP_TO_INVALID).
+ */
+export class ShipToDto {
+  @Transform(trimmed)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  name: string;
+
+  @Transform(trimmed)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(500)
+  address: string;
+
+  @Transform(trimmed)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(100)
+  city: string;
+
+  @Transform(trimmed)
+  @Matches(/^[1-9][0-9]{5}$/, { message: 'pincode is the 6-digit Indian pincode' })
+  pincode: string;
+
+  @Transform(trimmed)
+  @ValidateBy({
+    name: 'isGstStateCode',
+    validator: {
+      validate: (value) => typeof value === 'string' && isGstStateCode(value),
+      defaultMessage: () => 'stateCode must be a GST state code (two digits, for example 32)',
+    },
+  })
+  stateCode: string;
+
+  // The consignee's GSTIN, when it has one
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() || null : value))
+  @ValidateBy({
+    name: 'isGstin',
+    validator: {
+      validate: (value) => value === null || value === undefined || (typeof value === 'string' && isValidGstin(value)),
+      defaultMessage: () => 'gstin must be a valid 15-character GSTIN, with the right check digit',
+    },
+  })
+  gstin?: string | null;
+}
+
 export class CreateOrderDto {
   // Re-saving an existing DRAFT routes through the adjust workflow
   @IsOptional()
@@ -152,6 +208,17 @@ export class CreateOrderDto {
   @MaxLength(500)
   discountNote?: string | null;
 
+  // Ship to (0.2.0 D2-52): absent or null, the customer's ledger address. The whole form: a draft saved again without it has none
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ShipToDto)
+  shipTo?: ShipToDto | null;
+
+  // Goods sent to another person on the customer's instruction: the place of supply stays the customer's state. Needs a Ship to
+  @IsOptional()
+  @IsBoolean()
+  thirdPartyDelivery?: boolean;
+
   // The document this order comes from: a repeat returns the order already created
   @FilterId()
   sourceDocumentId?: string;
@@ -183,6 +250,18 @@ export class AdjustOrderDto {
   @IsOptional()
   @IsString()
   creditRequestNote?: string;
+
+  // Ship to (0.2.0 D2-52), before invoicing: absent, it stays as it is; null clears it; an object replaces it. A change of state may
+  // change the place of supply, and the order is priced again on it (CGST and SGST, or IGST)
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ShipToDto)
+  shipTo?: ShipToDto | null;
+
+  // Absent: as it is (false when the Ship to is cleared). Needs a Ship to
+  @IsOptional()
+  @IsBoolean()
+  thirdPartyDelivery?: boolean;
 
   // Absent: the discount, its reason and its note stay as they are
   @IsOptional()
@@ -334,6 +413,17 @@ export class CounterOrderDto {
   @IsString()
   @MaxLength(500)
   discountNote?: string | null;
+
+  // Ship to (0.2.0 D2-52): absent or null, the customer's ledger address. The whole form: a draft saved again without it has none
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ShipToDto)
+  shipTo?: ShipToDto | null;
+
+  // Goods sent to another person on the customer's instruction: the place of supply stays the customer's state. Needs a Ship to
+  @IsOptional()
+  @IsBoolean()
+  thirdPartyDelivery?: boolean;
 
   @IsArray()
   @ArrayMinSize(1)
@@ -669,6 +759,22 @@ export class PricePreviewDto {
   @MaxLength(500)
   discountNote?: string | null;
 
+  // The Ship to's state and the third-party tick as the form has them (0.2.0 D2-52), so the preview splits the tax as the order will
+  @IsOptional()
+  @Transform(trimmed)
+  @ValidateBy({
+    name: 'isGstStateCode',
+    validator: {
+      validate: (value) => value === undefined || value === null || value === '' || (typeof value === 'string' && isGstStateCode(value)),
+      defaultMessage: () => 'shipToStateCode must be a GST state code (two digits, for example 32)',
+    },
+  })
+  shipToStateCode?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  thirdPartyDelivery?: boolean;
+
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(MAX_ORDER_LINES)
@@ -757,7 +863,6 @@ export class RevokeOrderDto {
 
 // deliveredAt lists delivered orders only: an order with no delivery has no place in that order (OrdersService.listOrders)
 export const ORDER_SORT_COLUMNS = ['createdAt', 'invoicedAt', 'orderNo', 'deliveredAt'] as const;
-export const ORDER_RECEIPT_SORT_COLUMNS = ['completedAt'] as const;
 export const CREDIT_OVERRIDE_SORT_COLUMNS = ['createdAt'] as const;
 export const ORDER_AUDIT_SORT_COLUMNS = ['timestamp'] as const;
 
@@ -790,6 +895,30 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
   @Transform(({ obj, key }) => (obj[key] === 'true' ? true : obj[key] === 'false' ? false : obj[key]))
   @IsBoolean()
   deliveryRequired?: boolean;
+
+  // The dashboard's drill-downs (0.2.0 step 2a-1, B4). The customer's type as the order keeps it (customerType, read with the
+  // customer's name when the customer was set on the order)
+  @IsOptional()
+  @IsIn(CUSTOMER_TYPES)
+  customerType?: (typeof CUSTOMER_TYPES)[number];
+
+  @IsOptional()
+  @IsEnum(CreditStatus)
+  creditStatus?: CreditStatus;
+
+  // One reason the godown flagged on the order (discrepancyReasons), read on order_issues in creation order
+  @IsOptional()
+  @IsEnum(DiscrepancyReason)
+  issue?: DiscrepancyReason;
+
+  // Who raised the order (billingAgentId), not who holds it now (billingOwnerId)
+  @FilterId()
+  billingAgentId?: string;
+
+  // Where Tally has the bill: there with its number, cancelled there, or deleted there (REMOVED)
+  @IsOptional()
+  @IsIn(['IN_TALLY', 'CANCELLED', 'REMOVED'])
+  tally?: 'IN_TALLY' | 'CANCELLED' | 'REMOVED';
 
   // Matches order number, invoice number or customer name
   @SearchText()
@@ -825,7 +954,7 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
   deliveredTo?: string;
 
   // true: delivered on a later business day than wantedBy. false: delivered on or before it, or with no wantedBy.
-  // Needs deliveredFrom and deliveredTo, at most LATE_MAX_DAYS days. A query string always arrives as text
+  // Stored with the delivery (deliveredLate); in delivery order unless creation dates are given. A query string always arrives as text
   @IsOptional()
   @Transform(({ obj, key }) => (obj[key] === 'true' ? true : obj[key] === 'false' ? false : obj[key]))
   @IsBoolean()
@@ -835,40 +964,6 @@ export class ListOrdersQueryDto extends PaginationQueryDto {
   // filters is 400 SORT_NOT_SUPPORTED (order-list-plan.ts)
   @SortBy(ORDER_SORT_COLUMNS)
   sortBy: string = 'createdAt';
-
-  @SortOrder()
-  sortOrder: 'asc' | 'desc' = 'desc';
-
-  // Keyset: the previous page's nextCursor, instead of page (AGENT.md §3.3)
-  @Cursor()
-  cursor?: string;
-}
-
-export class ListOrderReceiptsQueryDto extends PaginationQueryDto {
-  @FilterId()
-  customerId?: string;
-
-  @IsOptional()
-  @IsIn(SETTLED_PAYMENT_MODES)
-  paymentMode?: string;
-
-  @IsOptional()
-  @IsEnum(SalesChannel)
-  channel?: SalesChannel;
-
-  // Matches receipt number, order number, invoice number or customer name
-  @SearchText()
-  search?: string;
-
-  // Business dates on completedAt
-  @BusinessDate()
-  from?: string;
-
-  @BusinessDate()
-  to?: string;
-
-  @SortBy(ORDER_RECEIPT_SORT_COLUMNS)
-  sortBy: string = 'completedAt';
 
   @SortOrder()
   sortOrder: 'asc' | 'desc' = 'desc';

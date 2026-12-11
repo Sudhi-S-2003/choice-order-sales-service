@@ -20,6 +20,9 @@
 -- Regenerated 25 Nov 2026 for P6e: an order's price level is inventory's code, as text; a line's priceSource may be CUSTOMER_RULE and
 -- its "priceLabel" says where the price came from. The hand-kept part is unchanged.
 -- Regenerated 25 Nov 2026 for the list filters (dates, party, search): indexes only.
+-- Edited 5 Dec 2026 for 0.2.0 step 2a-1 (B4, Q17): orders keep "customerType" (a snapshot, as "customerName"); "order_issues" (each
+-- reason flagged, for GET /orders?issue=); indexes for the order list by customer type, credit status, billing agent and delivery
+-- alone. The hand-kept part is unchanged.
 
 -- CreateExtension
 CREATE EXTENSION IF NOT EXISTS "pg_trgm";
@@ -52,6 +55,9 @@ CREATE TYPE "RateReason" AS ENUM ('CUSTOMER_AGREED', 'COMPETITOR', 'BULK', 'CLEA
 CREATE TYPE "DiscountReason" AS ENUM ('PROMPT_PAYMENT', 'CUSTOMER_AGREED', 'SHORT_OR_DAMAGED', 'ROUNDING', 'SCHEME', 'OTHER');
 
 -- CreateEnum
+CREATE TYPE "RecordOrigin" AS ENUM ('CHOICE_ERP', 'TALLY');
+
+-- CreateEnum
 CREATE TYPE "CreditAllowanceKind" AS ENUM ('TODAY', 'STANDING');
 
 -- CreateEnum
@@ -60,34 +66,50 @@ CREATE TYPE "CreditAllowanceStatus" AS ENUM ('ACTIVE', 'ENDED', 'REVOKED');
 -- CreateEnum
 CREATE TYPE "CreditAllowanceUseKind" AS ENUM ('USE', 'RETURN');
 
+-- CreateEnum
+CREATE TYPE "FailedEventKind" AS ENUM ('REFUSED', 'INVALID', 'FAILED');
+
+-- CreateEnum
+CREATE TYPE "FailedEventStatus" AS ENUM ('PARKED', 'REPLAYED', 'DISMISSED');
+
 -- CreateTable
 CREATE TABLE "sales_orders" (
-    "id" TEXT NOT NULL,
+    "id" UUID NOT NULL,
     "companyId" TEXT NOT NULL DEFAULT 'CTL',
     "orderNo" TEXT NOT NULL,
     "invoiceNo" TEXT,
+    "tallyGone" TEXT,
     "channel" "SalesChannel" NOT NULL DEFAULT 'INSTITUTIONAL',
     "channelReason" TEXT,
     "seriesPrefix" TEXT NOT NULL DEFAULT 'CW',
     "sisterCompany" TEXT,
-    "customerId" TEXT NOT NULL,
+    "customerId" UUID NOT NULL,
     "customerName" TEXT NOT NULL,
+    "customerType" TEXT,
     "customerGstin" TEXT,
-    "billingAgentId" TEXT NOT NULL,
-    "billingOwnerId" TEXT,
-    "inventoryCheckerId" TEXT,
+    "billingAgentId" UUID NOT NULL,
+    "billingOwnerId" UUID,
+    "inventoryCheckerId" UUID,
     "priceLevel" TEXT NOT NULL,
     "status" "OrderStatus" NOT NULL DEFAULT 'DRAFT',
     "priority" "OrderPriority" NOT NULL DEFAULT 'STANDARD',
     "wantedBy" DATE,
     "deliveryRequired" BOOLEAN NOT NULL DEFAULT true,
-    "deliveryTripId" TEXT,
+    "deliveryTripId" UUID,
     "tripNumber" TEXT,
     "vehicleReg" TEXT,
     "tripStopPriority" INTEGER,
-    "tripDriverId" TEXT,
+    "tripDriverId" UUID,
     "placeOfSupply" TEXT NOT NULL,
     "isInterState" BOOLEAN NOT NULL DEFAULT false,
+    "shipToName" TEXT,
+    "shipToAddress" TEXT,
+    "shipToCity" TEXT,
+    "shipToPincode" TEXT,
+    "shipToStateCode" TEXT,
+    "shipToGstin" TEXT,
+    "thirdPartyDelivery" BOOLEAN NOT NULL DEFAULT false,
+    "settingsVersion" INTEGER,
     "subtotal" DECIMAL(12,2) NOT NULL,
     "cgstAmount" DECIMAL(12,2) NOT NULL,
     "sgstAmount" DECIMAL(12,2) NOT NULL,
@@ -112,9 +134,9 @@ CREATE TABLE "sales_orders" (
     "creditOverrideBy" TEXT,
     "creditOverrideNote" TEXT,
     "creditApprovedAmount" DECIMAL(12,2),
-    "creditAllowanceId" TEXT,
+    "creditAllowanceId" UUID,
     "creditAllowanceAmount" DECIMAL(12,2) NOT NULL DEFAULT 0,
-    "receiptId" TEXT,
+    "receiptId" UUID,
     "receiptNo" TEXT,
     "paymentComponents" JSONB,
     "cashTendered" DECIMAL(12,2),
@@ -131,8 +153,9 @@ CREATE TABLE "sales_orders" (
     "podReceiverName" TEXT,
     "podNotes" TEXT,
     "podGeo" TEXT,
-    "deliveredByDriverId" TEXT,
+    "deliveredByDriverId" UUID,
     "deliveredAt" TIMESTAMPTZ(3),
+    "deliveredLate" BOOLEAN,
     "discrepancyNote" TEXT,
     "discrepancyFlaggedAt" TIMESTAMPTZ(3),
     "discrepancyReasons" "DiscrepancyReason"[] DEFAULT ARRAY[]::"DiscrepancyReason"[],
@@ -144,30 +167,33 @@ CREATE TABLE "sales_orders" (
     "cancelledAt" TIMESTAMPTZ(3),
     "einvoice" JSONB,
     "ewayBill" JSONB,
-    "sourceDocumentId" TEXT,
+    "sourceDocumentId" UUID,
     "sourceRequestId" TEXT,
     "tallyMasterId" INTEGER,
     "tallyVoucherNo" TEXT,
     "tallyBroughtInAt" TIMESTAMPTZ(3),
     "tallyBroughtInBy" TEXT,
+    "origin" "RecordOrigin" NOT NULL DEFAULT 'CHOICE_ERP',
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+    "tallyChangedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "tallyVersion" INTEGER NOT NULL DEFAULT 1,
 
     CONSTRAINT "sales_orders_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
 CREATE TABLE "order_items" (
-    "id" TEXT NOT NULL,
-    "orderId" TEXT NOT NULL,
-    "itemId" TEXT NOT NULL,
+    "id" UUID NOT NULL,
+    "orderId" UUID NOT NULL,
+    "itemId" UUID NOT NULL,
     "sku" TEXT NOT NULL,
     "itemName" TEXT NOT NULL,
     "uom" TEXT NOT NULL,
     "hsnCode" TEXT,
-    "batchId" TEXT,
-    "godownId" TEXT NOT NULL,
-    "chosenBatchId" TEXT,
+    "batchId" UUID,
+    "godownId" UUID NOT NULL,
+    "chosenBatchId" UUID,
     "shelfNote" TEXT,
     "requestedQty" DECIMAL(12,3) NOT NULL,
     "verifiedQty" DECIMAL(12,3),
@@ -186,7 +212,7 @@ CREATE TABLE "order_items" (
     "isDiscrepancy" BOOLEAN NOT NULL DEFAULT false,
     "discrepancyReason" "DiscrepancyReason",
     "discrepancyNotes" TEXT,
-    "pickedBatchId" TEXT,
+    "pickedBatchId" UUID,
     "pickedBatchNumber" TEXT,
     "pickedLot" INTEGER,
     "reservedQty" DECIMAL(12,3) NOT NULL DEFAULT 0,
@@ -197,8 +223,8 @@ CREATE TABLE "order_items" (
 
 -- CreateTable
 CREATE TABLE "order_checks" (
-    "id" TEXT NOT NULL,
-    "userId" TEXT NOT NULL,
+    "id" UUID NOT NULL,
+    "userId" UUID NOT NULL,
     "companyId" TEXT NOT NULL,
     "createdAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -206,9 +232,19 @@ CREATE TABLE "order_checks" (
 );
 
 -- CreateTable
+CREATE TABLE "order_issues" (
+    "id" UUID NOT NULL,
+    "reason" "DiscrepancyReason" NOT NULL,
+    "companyId" TEXT NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "order_issues_pkey" PRIMARY KEY ("id","reason")
+);
+
+-- CreateTable
 CREATE TABLE "order_audit_logs" (
-    "id" TEXT NOT NULL,
-    "orderId" TEXT NOT NULL,
+    "id" UUID NOT NULL,
+    "orderId" UUID NOT NULL,
     "fromStatus" "OrderStatus" NOT NULL,
     "toStatus" "OrderStatus" NOT NULL,
     "actorId" TEXT NOT NULL,
@@ -221,10 +257,10 @@ CREATE TABLE "order_audit_logs" (
 
 -- CreateTable
 CREATE TABLE "credit_overrides" (
-    "id" TEXT NOT NULL,
+    "id" UUID NOT NULL,
     "companyId" TEXT NOT NULL DEFAULT 'CTL',
-    "orderId" TEXT NOT NULL,
-    "customerId" TEXT NOT NULL,
+    "orderId" UUID NOT NULL,
+    "customerId" UUID NOT NULL,
     "orderAmount" DECIMAL(12,2) NOT NULL,
     "reasons" JSONB NOT NULL,
     "requestNote" TEXT,
@@ -240,16 +276,16 @@ CREATE TABLE "credit_overrides" (
 
 -- CreateTable
 CREATE TABLE "credit_allowances" (
-    "id" TEXT NOT NULL,
+    "id" UUID NOT NULL,
     "companyId" TEXT NOT NULL,
-    "customerId" TEXT NOT NULL,
+    "customerId" UUID NOT NULL,
     "customerName" TEXT NOT NULL,
     "kind" "CreditAllowanceKind" NOT NULL,
     "amountPerDay" DECIMAL(12,2) NOT NULL,
     "startDate" DATE NOT NULL,
     "endDate" DATE,
     "status" "CreditAllowanceStatus" NOT NULL DEFAULT 'ACTIVE',
-    "sourceOrderId" TEXT NOT NULL,
+    "sourceOrderId" UUID NOT NULL,
     "sourceOrderNo" TEXT NOT NULL,
     "grantedBy" TEXT NOT NULL,
     "reason" TEXT NOT NULL,
@@ -260,7 +296,7 @@ CREATE TABLE "credit_allowances" (
     "revokedAt" TIMESTAMPTZ(3),
     "revokeReason" TEXT,
     "endedAt" TIMESTAMPTZ(3),
-    "replacedById" TEXT,
+    "replacedById" UUID,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -269,8 +305,8 @@ CREATE TABLE "credit_allowances" (
 
 -- CreateTable
 CREATE TABLE "credit_allowance_days" (
-    "id" TEXT NOT NULL,
-    "allowanceId" TEXT NOT NULL,
+    "id" UUID NOT NULL,
+    "allowanceId" UUID NOT NULL,
     "businessDate" DATE NOT NULL,
     "used" DECIMAL(12,2) NOT NULL DEFAULT 0,
 
@@ -279,9 +315,9 @@ CREATE TABLE "credit_allowance_days" (
 
 -- CreateTable
 CREATE TABLE "credit_allowance_uses" (
-    "id" TEXT NOT NULL,
-    "allowanceId" TEXT NOT NULL,
-    "orderId" TEXT NOT NULL,
+    "id" UUID NOT NULL,
+    "allowanceId" UUID NOT NULL,
+    "orderId" UUID NOT NULL,
     "businessDate" DATE NOT NULL,
     "amount" DECIMAL(12,2) NOT NULL,
     "kind" "CreditAllowanceUseKind" NOT NULL,
@@ -294,13 +330,13 @@ CREATE TABLE "credit_allowance_uses" (
 -- CreateTable
 CREATE TABLE "order_claims" (
     "id" TEXT NOT NULL,
-    "orderId" TEXT NOT NULL,
-    "orderItemId" TEXT,
+    "orderId" UUID NOT NULL,
+    "orderItemId" UUID,
     "companyId" TEXT NOT NULL,
     "invoiceDate" DATE NOT NULL,
-    "brandId" TEXT,
+    "brandId" UUID,
     "brand" TEXT,
-    "supplierId" TEXT,
+    "supplierId" UUID,
     "supplierName" TEXT,
     "expectedAmount" DECIMAL(12,2) NOT NULL,
     "note" TEXT,
@@ -327,7 +363,7 @@ CREATE TABLE "pricing_settings" (
 
 -- CreateTable
 CREATE TABLE "settings_audit_logs" (
-    "id" TEXT NOT NULL,
+    "id" UUID NOT NULL,
     "companyId" TEXT NOT NULL,
     "action" TEXT NOT NULL,
     "actorId" TEXT NOT NULL,
@@ -350,7 +386,7 @@ CREATE TABLE "document_sequences" (
 
 -- CreateTable
 CREATE TABLE "outbox_events" (
-    "id" TEXT NOT NULL,
+    "id" UUID NOT NULL,
     "seq" BIGSERIAL NOT NULL,
     "topic" TEXT NOT NULL,
     "key" TEXT NOT NULL,
@@ -366,6 +402,66 @@ CREATE TABLE "outbox_events" (
     CONSTRAINT "outbox_events_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "failed_events" (
+    "id" UUID NOT NULL,
+    "groupId" TEXT NOT NULL,
+    "topic" TEXT NOT NULL,
+    "partition" INTEGER NOT NULL,
+    "kafkaOffset" TEXT NOT NULL,
+    "key" TEXT,
+    "headers" JSONB NOT NULL DEFAULT '{}',
+    "payload" TEXT,
+    "kind" "FailedEventKind" NOT NULL,
+    "errorCode" TEXT,
+    "error" TEXT NOT NULL,
+    "attempts" INTEGER NOT NULL DEFAULT 0,
+    "status" "FailedEventStatus" NOT NULL DEFAULT 'PARKED',
+    "parkedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "resolvedAt" TIMESTAMPTZ(3),
+    "resolvedBy" TEXT,
+    "note" TEXT,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "failed_events_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "settings_snapshot" (
+    "companyId" TEXT NOT NULL,
+    "settings" JSONB,
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "checksum" TEXT,
+    "fetchedAt" TIMESTAMPTZ(3),
+    "verifiedAt" TIMESTAMPTZ(3),
+    "knownVersion" INTEGER NOT NULL DEFAULT 0,
+    "problem" TEXT,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "settings_snapshot_pkey" PRIMARY KEY ("companyId")
+);
+
+-- CreateTable
+CREATE TABLE "settings_refresh_runs" (
+    "minute" TIMESTAMPTZ(3) NOT NULL,
+    "ranBy" TEXT NOT NULL,
+    "startedAt" TIMESTAMPTZ(3) NOT NULL,
+    "finishedAt" TIMESTAMPTZ(3),
+    "outcome" TEXT,
+
+    CONSTRAINT "settings_refresh_runs_pkey" PRIMARY KEY ("minute")
+);
+
+-- CreateTable
+CREATE TABLE "settings_alerts" (
+    "alert" TEXT NOT NULL,
+    "companyId" TEXT NOT NULL,
+    "raisedAt" TIMESTAMPTZ(3) NOT NULL,
+    "detail" TEXT NOT NULL,
+
+    CONSTRAINT "settings_alerts_pkey" PRIMARY KEY ("alert","companyId")
+);
+
 -- CreateIndex
 CREATE INDEX "sales_orders_companyId_createdAt_id_idx" ON "sales_orders"("companyId", "createdAt" DESC, "id" DESC);
 
@@ -377,6 +473,18 @@ CREATE INDEX "sales_orders_companyId_status_deliveredAt_id_idx" ON "sales_orders
 
 -- CreateIndex
 CREATE INDEX "sales_orders_companyId_deliveryRequired_status_createdAt_id_idx" ON "sales_orders"("companyId", "deliveryRequired", "status", "createdAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "sales_orders_companyId_deliveryRequired_createdAt_id_idx" ON "sales_orders"("companyId", "deliveryRequired", "createdAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "sales_orders_companyId_customerType_createdAt_id_idx" ON "sales_orders"("companyId", "customerType", "createdAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "sales_orders_companyId_creditStatus_createdAt_id_idx" ON "sales_orders"("companyId", "creditStatus", "createdAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "sales_orders_companyId_billingAgentId_createdAt_id_idx" ON "sales_orders"("companyId", "billingAgentId", "createdAt" DESC, "id" DESC);
 
 -- CreateIndex
 CREATE INDEX "sales_orders_companyId_customerId_createdAt_id_idx" ON "sales_orders"("companyId", "customerId", "createdAt" DESC, "id" DESC);
@@ -401,6 +509,9 @@ CREATE INDEX "sales_orders_companyId_channel_invoicedAt_idx" ON "sales_orders"("
 
 -- CreateIndex
 CREATE INDEX "sales_orders_companyId_deliveredAt_id_idx" ON "sales_orders"("companyId", "deliveredAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "sales_orders_companyId_deliveredLate_deliveredAt_id_idx" ON "sales_orders"("companyId", "deliveredLate", "deliveredAt" DESC, "id" DESC);
 
 -- CreateIndex
 CREATE INDEX "sales_orders_companyId_deliveredByDriverId_deliveredAt_id_idx" ON "sales_orders"("companyId", "deliveredByDriverId", "deliveredAt" DESC, "id" DESC);
@@ -436,13 +547,10 @@ CREATE INDEX "sales_orders_invoice_no_trgm" ON "sales_orders" USING GIN ("invoic
 CREATE INDEX "sales_orders_customer_name_trgm" ON "sales_orders" USING GIN ("customerName" gin_trgm_ops);
 
 -- CreateIndex
-CREATE INDEX "sales_orders_receipt_no_trgm" ON "sales_orders" USING GIN ("receiptNo" gin_trgm_ops);
+CREATE INDEX "sales_orders_companyId_tallyChangedAt_id_idx" ON "sales_orders"("companyId", "tallyChangedAt", "id");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "sales_orders_companyId_orderNo_key" ON "sales_orders"("companyId", "orderNo");
-
--- CreateIndex
-CREATE UNIQUE INDEX "sales_orders_companyId_invoiceNo_key" ON "sales_orders"("companyId", "invoiceNo");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "sales_orders_companyId_sourceDocumentId_key" ON "sales_orders"("companyId", "sourceDocumentId");
@@ -455,6 +563,9 @@ CREATE INDEX "order_items_orderId_idx" ON "order_items"("orderId");
 
 -- CreateIndex
 CREATE INDEX "order_checks_companyId_userId_createdAt_id_idx" ON "order_checks"("companyId", "userId", "createdAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "order_issues_companyId_reason_createdAt_id_idx" ON "order_issues"("companyId", "reason", "createdAt" DESC, "id" DESC);
 
 -- CreateIndex
 CREATE INDEX "order_audit_logs_orderId_timestamp_id_idx" ON "order_audit_logs"("orderId", "timestamp", "id");
@@ -540,11 +651,23 @@ CREATE UNIQUE INDEX "outbox_events_seq_key" ON "outbox_events"("seq");
 -- CreateIndex
 CREATE INDEX "outbox_events_publishedAt_nextAttemptAt_idx" ON "outbox_events"("publishedAt", "nextAttemptAt");
 
+-- CreateIndex
+CREATE INDEX "failed_events_status_parkedAt_id_idx" ON "failed_events"("status", "parkedAt" DESC, "id" DESC);
+
+-- CreateIndex
+CREATE INDEX "failed_events_groupId_topic_status_idx" ON "failed_events"("groupId", "topic", "status");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "failed_events_groupId_topic_partition_kafkaOffset_key" ON "failed_events"("groupId", "topic", "partition", "kafkaOffset");
+
 -- AddForeignKey
 ALTER TABLE "order_items" ADD CONSTRAINT "order_items_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "sales_orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "order_checks" ADD CONSTRAINT "order_checks_id_fkey" FOREIGN KEY ("id") REFERENCES "sales_orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "order_issues" ADD CONSTRAINT "order_issues_id_fkey" FOREIGN KEY ("id") REFERENCES "sales_orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "order_audit_logs" ADD CONSTRAINT "order_audit_logs_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "sales_orders"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -573,6 +696,15 @@ ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_orderItemId_fkey" FOREIG
 -- DROP lines from any migration it generates.
 -- ---------------------------------------------------------------------------------------------------------------
 
+-- 0.2.0 step 5-1: an invoice number is unique per company and financial year (1 April to 31 March of the invoice's own business
+-- date), never for all time. invoiceFy is that year's start (2027-03-31 -> 2026, 2027-04-01 -> 2027), kept by PostgreSQL from
+-- invoiceDate (null until invoiced) and never written (financial-year.util.ts gives the same). The number clash guard, NULLs distinct.
+-- Not of a sale gone from Tally (tallyGone): Tally gives the number of a deleted voucher again
+ALTER TABLE "sales_orders" ADD COLUMN "invoiceFy" SMALLINT GENERATED ALWAYS AS ((EXTRACT(YEAR FROM "invoiceDate") - CASE WHEN EXTRACT(MONTH FROM "invoiceDate") < 4 THEN 1 ELSE 0 END)::smallint) STORED;
+CREATE UNIQUE INDEX "sales_orders_companyId_invoiceNo_invoiceFy_key" ON "sales_orders"("companyId", "invoiceNo", "invoiceFy") WHERE "tallyGone" IS NULL;
+-- The sales deleted or cancelled in Tally, in creation order (GET /orders?tally=REMOVED): few
+CREATE INDEX "sales_orders_companyId_tallyGone_createdAt_id_idx" ON "sales_orders"("companyId", "tallyGone", "createdAt" DESC, "id" DESC) WHERE "tallyGone" IS NOT NULL;
+
 -- The supervisor's credit allowance: one ACTIVE allowance per customer (D-C5), which is also how a use finds the live one;
 -- money that is never zero or negative; a day that never gives back more than it passed
 CREATE UNIQUE INDEX "credit_allowances_one_active_per_customer" ON "credit_allowances"("companyId", "customerId") WHERE "status" = 'ACTIVE';
@@ -587,28 +719,44 @@ CREATE INDEX "sales_orders_companyId_invoicedAt_nulls_last_id_idx" ON "sales_ord
 -- The paging audit (24 Nov 2026). GET /orders?driverId=: the orders not yet delivered on the trip the driver drives, WHERE "companyId" =
 -- $1 AND "deliveredByDriverId" IS NULL AND "tripDriverId" = $2 ORDER BY "createdAt", id
 CREATE INDEX "sales_orders_companyId_tripDriverId_createdAt_id_open_idx" ON "sales_orders"("companyId", "tripDriverId", "createdAt" DESC, "id" DESC) WHERE "deliveredByDriverId" IS NULL;
--- GET /orders/receipts (counter receipts): WHERE "companyId" = $1 AND "receiptNo" IS NOT NULL [AND "customerId", "paymentMode" or channel =
--- $2] ORDER BY "completedAt", id. Partial, so that the planner knows how few orders have a receipt number: from the two columns'
--- own NULL fractions it took the list for a handful, and read and sorted all 24,925 for a count to 1,001
-CREATE INDEX "sales_orders_receipts_completedAt_id_idx" ON "sales_orders"("companyId", "completedAt" DESC, "id" DESC) WHERE "receiptNo" IS NOT NULL;
-CREATE INDEX "sales_orders_receipts_customerId_completedAt_id_idx" ON "sales_orders"("companyId", "customerId", "completedAt" DESC, "id" DESC) WHERE "receiptNo" IS NOT NULL;
-CREATE INDEX "sales_orders_receipts_paymentMode_completedAt_id_idx" ON "sales_orders"("companyId", "paymentMode", "completedAt" DESC, "id" DESC) WHERE "receiptNo" IS NOT NULL;
-CREATE INDEX "sales_orders_receipts_channel_completedAt_id_idx" ON "sales_orders"("companyId", "channel", "completedAt" DESC, "id" DESC) WHERE "receiptNo" IS NOT NULL;
 -- One customer's invoices not yet settled, cash on delivery still with the driver: receivables' ledger through v_customer_invoices, WHERE
 -- company_id = $1 AND customer_id = $2 AND NOT (amount_received + credit_amount >= grand_total - 0.005) ORDER BY invoiced_at, order_id. The
--- condition is that statement's, word for word (order-reader.service.ts SETTLED there): neither may change alone
-CREATE INDEX "sales_orders_unsettled_invoices_idx" ON "sales_orders"("companyId", "customerId", "invoicedAt", "id") WHERE "invoiceNo" IS NOT NULL AND NOT ("amountReceived" + "creditAmount" >= "grandTotal" - 0.005);
+-- condition is that statement's, word for word (order-reader.service.ts SETTLED there): neither may change alone. Invoiced is
+-- "invoicedAt" IS NOT NULL, as in the views (0.2.0 piece 13: the state, never the number)
+CREATE INDEX "sales_orders_unsettled_invoices_idx" ON "sales_orders"("companyId", "customerId", "invoicedAt", "id") WHERE "invoicedAt" IS NOT NULL AND NOT ("amountReceived" + "creditAmount" >= "grandTotal" - 0.005);
 -- One customer's invoices that can take a credit note, through v_creditable_invoices (GET /receivables/credit-notes/invoices?customerId=):
 -- WHERE company_id = $1 AND customer_id = $2 [AND invoiced_at in a range] ORDER BY invoiced_at DESC NULLS LAST, order_id DESC
-CREATE INDEX "sales_orders_customer_invoices_idx" ON "sales_orders"("companyId", "customerId", "invoicedAt" DESC NULLS LAST, "id" DESC) WHERE "invoiceNo" IS NOT NULL;
+CREATE INDEX "sales_orders_customer_invoices_idx" ON "sales_orders"("companyId", "customerId", "invoicedAt" DESC NULLS LAST, "id" DESC) WHERE "invoicedAt" IS NOT NULL;
 -- v_sister_invoices, the buying book's inbox (procurement): WHERE to_company_id = $1 [AND (invoice_date, invoice_id) past the cursor] ORDER
--- BY invoice_date, invoice_id, either way
-CREATE INDEX "sales_orders_sisterCompany_invoiceDate_id_idx" ON "sales_orders"("sisterCompany", "invoiceDate" DESC, "id" DESC) WHERE "sisterCompany" IS NOT NULL AND "invoiceNo" IS NOT NULL;
+-- BY invoice_date, invoice_id, either way. The view also waits for the seller's number (0.2.0 step 4-2), so the index does too
+CREATE INDEX "sales_orders_sisterCompany_invoiceDate_id_idx" ON "sales_orders"("sisterCompany", "invoiceDate" DESC, "id" DESC) WHERE "sisterCompany" IS NOT NULL AND "invoicedAt" IS NOT NULL AND "invoiceNo" IS NOT NULL;
+-- 0.2.0 step 4-3: a counter order whose receipt still waits for its number from Tally (OrderWorkflowService.handleReceiptNumbered:
+-- WHERE "companyId" = $1 AND "receiptId" = $2 AND "receiptNo" IS NULL). Holds only the orders waiting, so it stays small
+CREATE INDEX "sales_orders_receipt_pending_idx" ON "sales_orders"("receiptId") WHERE "receiptId" IS NOT NULL AND "receiptNo" IS NULL;
 
 -- Claim tags (release 0.1.0 A10): the key is the line's id, or "order:<orderId>" for a whole-sale tag, so the primary key
 -- allows one tag per line and one per sale; the amount expected is above zero
-ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_key" CHECK (("orderItemId" IS NOT NULL AND id = "orderItemId") OR ("orderItemId" IS NULL AND id = 'order:' || "orderId"));
+ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_key" CHECK (("orderItemId" IS NOT NULL AND id = "orderItemId"::text) OR ("orderItemId" IS NULL AND id = 'order:' || "orderId"));
 ALTER TABLE "order_claims" ADD CONSTRAINT "order_claims_expected_amount_positive" CHECK ("expectedAmount" > 0);
+
+-- 0.2.0 piece 12: changed_at on the Tally views (v_tally_* changed_at, choice-doc plans/0.2.0/TALLY-LINK-FIXES.md section 2). A
+-- document's "tallyChangedAt" moves when it is created, made ready (accepted), edited where Tally sees it, or cancelled, on every
+-- write path (the code, raw SQL, a bring-in), never by the code itself and never on a change Tally does not see (a delivery or
+-- payment status, a print). tally-sync's scan reads on it (keyset on company, changed_at, id; the index above), so a document
+-- made ready after the sync start, or after the scan's 7 days, is found. Each UPDATE trigger names what Tally sees of its table.
+CREATE OR REPLACE FUNCTION tally_changed_at_now() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW."tallyChangedAt" := now();
+  -- 0.2.0 piece 13: the views' version moves with it, 1 for a new row (v_tally_* version: a different version is a change Tally must hear)
+  IF TG_OP = 'INSERT' THEN NEW."tallyVersion" := 1; ELSE NEW."tallyVersion" := OLD."tallyVersion" + 1; END IF;
+  RETURN NEW;
+END $$;
+-- v_tally_sales: ready and cancelled as the view decides them, and every field the voucher carries; not the delivery status after it is ready
+CREATE TRIGGER sales_orders_tally_changed_at_insert BEFORE INSERT ON sales_orders FOR EACH ROW EXECUTE FUNCTION tally_changed_at_now();
+CREATE TRIGGER sales_orders_tally_changed_at BEFORE UPDATE ON sales_orders FOR EACH ROW
+  WHEN ((OLD."invoicedAt" IS NOT NULL AND (OLD.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR OLD."releasedAt" IS NOT NULL), OLD.status::text = 'CANCELLED' OR OLD."cancelledAt" IS NOT NULL, OLD."orderNo", OLD."invoiceNo", OLD."invoicedAt", OLD."invoiceDate", OLD."revokedAt", OLD."releasedAt", OLD.channel, OLD."seriesPrefix", OLD."priceLevel", OLD."customerId", OLD."customerName", OLD."customerGstin", OLD."sisterCompany", OLD."placeOfSupply", OLD."isInterState", OLD."deliveryRequired", OLD."creditAmount", OLD.subtotal, OLD."cgstAmount", OLD."sgstAmount", OLD."igstAmount", OLD."extraCharges", OLD."discountAmount", OLD."roundOff", OLD."grandTotal", OLD."tallyMasterId", OLD."dueDate", OLD."shipToName", OLD."shipToAddress", OLD."shipToCity", OLD."shipToPincode", OLD."shipToStateCode", OLD."shipToGstin", OLD."thirdPartyDelivery")
+    IS DISTINCT FROM (NEW."invoicedAt" IS NOT NULL AND (NEW.status::text IN ('ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER') OR NEW."releasedAt" IS NOT NULL), NEW.status::text = 'CANCELLED' OR NEW."cancelledAt" IS NOT NULL, NEW."orderNo", NEW."invoiceNo", NEW."invoicedAt", NEW."invoiceDate", NEW."revokedAt", NEW."releasedAt", NEW.channel, NEW."seriesPrefix", NEW."priceLevel", NEW."customerId", NEW."customerName", NEW."customerGstin", NEW."sisterCompany", NEW."placeOfSupply", NEW."isInterState", NEW."deliveryRequired", NEW."creditAmount", NEW.subtotal, NEW."cgstAmount", NEW."sgstAmount", NEW."igstAmount", NEW."extraCharges", NEW."discountAmount", NEW."roundOff", NEW."grandTotal", NEW."tallyMasterId", NEW."dueDate", NEW."shipToName", NEW."shipToAddress", NEW."shipToCity", NEW."shipToPincode", NEW."shipToStateCode", NEW."shipToGstin", NEW."thirdPartyDelivery"))
+  EXECUTE FUNCTION tally_changed_at_now();
 
 -- The database runs in UTC (P9, choice-doc plans/DATES-AND-TIME.md section 2.4): now() and any accidental cast are predictable.
 -- Needs the database owner, which the migration role is; it takes effect on the next session. The business zone is not

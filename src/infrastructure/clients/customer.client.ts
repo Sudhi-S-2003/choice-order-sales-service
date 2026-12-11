@@ -3,8 +3,10 @@ import { ConfigService } from '@nestjs/config';
 import { callDownstream } from './downstream-http';
 
 export interface CounterReceiptResult {
+  // The receipt's id is its ERP reference (choice-erp:<company>:RECEIPT:<id>, receivables' v_receipts erp_ref): the order keeps
+  // it as receiptId. The number is null once Tally numbers receipts (0.2.0 step 4-3); the receipts list reads it live then (4-2)
   id: string;
-  receiptNo: string;
+  receiptNo: string | null;
   customerId: string;
   orderId: string | null;
   total: number;

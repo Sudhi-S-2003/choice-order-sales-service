@@ -9,6 +9,7 @@ import { ClientsModule } from './infrastructure/clients/clients.module';
 import { ReadersModule } from './infrastructure/readers/readers.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { HealthModule } from './modules/health/health.module';
+import { ExitAfterShutdown } from './infrastructure/shutdown/exit-after-shutdown.service';
 
 @Module({
   imports: [
@@ -23,5 +24,7 @@ import { HealthModule } from './modules/health/health.module';
     OrdersModule,
     HealthModule,
   ],
+  // Ends the process once shutdown has run, if a library still holds it open (0.2.0 piece 11a)
+  providers: [ExitAfterShutdown],
 })
 export class AppModule {}

@@ -1,9 +1,10 @@
-import { BadRequestException, Injectable, ConflictException, ForbiddenException, NotFoundException, UnprocessableEntityException, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, ConflictException, ForbiddenException, NotFoundException, ServiceUnavailableException, UnprocessableEntityException, Logger } from '@nestjs/common';
 import { CreditAllowance, CreditAllowanceKind, CreditStatus, DiscrepancyReason, OrderStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { StaffReaderService } from '../../infrastructure/readers/staff-reader.service';
+import { LogisticsReaderService } from '../../infrastructure/readers/logistics-reader.service';
 import { assertCustomerActive } from './channel-policy';
 import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
 import { OrdersService } from './orders.service';
@@ -31,10 +32,12 @@ import {
   RESERVATION_FAILURE_WORDS,
 } from '../../common/constants/business.constants';
 import { dec, formatInr, toNumber, ZERO } from '../../common/utils/money.util';
+import { freightWithGst } from '../../common/utils/gst-calc.util';
 import { CreditTerms, invoiceDueDate } from '../../common/utils/due-date.util';
-import { CLEAR_DISCREPANCY, eventItems, isEditable, isReloading, OrderWithItems, toOrderView } from './order-view.mapper';
+import { CLEAR_DISCREPANCY, deliveredLateOf, eventItems, isEditable, isInvoicedUnreleased, isReloading, OrderWithItems, toOrderView } from './order-view.mapper';
 import { statusAfterHold } from './price-check';
 import { countOf } from '../../common/utils/plural.util';
+import { invoiceText } from '../../common/utils/invoice-number.util';
 import { batchLabel } from './batch-cost';
 
 export interface InventoryVerifiedEvent {
@@ -90,7 +93,8 @@ export interface TripReleasedEvent {
   driverId?: string | null;
   orders: Array<{
     orderId: string;
-    invoiceNo: string;
+    // Null while Tally has not given the number (0.2.0 step 4-2): it arrives as choice.compliance.document_minted
+    invoiceNo: string | null;
     // Invoice value with the freight added at staging
     grandTotal?: number;
     extraCharges?: number;
@@ -198,6 +202,7 @@ export class OrderWorkflowService {
     private readonly staff: StaffReaderService,
     private readonly settings: ComplianceSettingsReaderService,
     private readonly allowances: CreditAllowanceService,
+    private readonly logistics: LogisticsReaderService,
   ) {}
 
   // ---------------------------------------------------------------------------
@@ -501,24 +506,40 @@ export class OrderWorkflowService {
     const order = await this.orders.findOrThrow(companyId, orderId);
     if (!CANCELLABLE_STATUSES.includes(order.status)) {
       throw new ConflictException({
-        error: order.invoiceNo ? ERROR_CODES.ORDER_ALREADY_INVOICED : ERROR_CODES.ORDER_INVALID_STATE,
+        error: order.invoicedAt ? ERROR_CODES.ORDER_ALREADY_INVOICED : ERROR_CODES.ORDER_INVALID_STATE,
         message: `${order.orderNo} is ${order.status}; cannot cancel.`,
         details: { orderId: order.id, status: order.status, invoiceNo: order.invoiceNo },
       });
     }
+    // A counter sale in flight has its receipt on the way or taken (0.2.0 F21): cancelling would orphan it. It is finished
+    // through counter-complete, never cancelled
+    this.orders.assertNotBeingSold(order);
     // Asked of compliance, which owns the documents: the order's own invoiceNo can lag behind a number already issued
     const liveDocuments = await this.settings.liveDocuments(companyId, order.id);
     if (liveDocuments.length > 0) {
       throw new ConflictException({
         error: ERROR_CODES.ORDER_HAS_LIVE_DOCUMENTS,
-        message: `${order.orderNo} has invoice ${liveDocuments.join(', ')}. Cancel the documents first, or raise a credit note.`,
+        message: `${order.orderNo} has invoice ${liveDocuments.map(invoiceText).join(', ')}. Cancel the documents first, or raise a credit note.`,
         details: { orderId: order.id, documents: liveDocuments },
+      });
+    }
+    // Money already taken at the counter for it (0.2.0 test review, bug 9): cancelled, that receipt would settle nothing, could not be
+    // undone and would hold the book's later receipts out of Tally until a person closes its voucher in the Tally console. The sale is
+    // finished at the counter instead
+    const counterReceipt = await this.customers.activeCounterReceipt(companyId, order.id);
+    if (counterReceipt) {
+      throw new ConflictException({
+        error: ERROR_CODES.ORDER_HAS_COUNTER_RECEIPT,
+        message: `${order.orderNo} has counter receipt ${counterReceipt.receiptNo ?? '(not numbered yet)'} for ${formatInr(counterReceipt.total)}: the money is taken. Finish the sale at the counter instead of cancelling it.`,
+        details: { orderId: order.id, receiptId: counterReceipt.id, receiptNo: counterReceipt.receiptNo },
       });
     }
 
     const now = new Date();
     const reason = dto.reason?.trim() || null;
     const row = await this.prisma.$transaction(async (tx) => {
+      // A draft: under its lock, still with no sale in flight (one that started since the check above refuses the cancel)
+      if (order.status === OrderStatus.DRAFT) await this.orders.lockFreeDraft(tx, order);
       await this.lifecycle.transition(tx, order, OrderStatus.CANCELLED, actor, act('CANCELLED', reason ?? 'Cancelled'), {
         ...OFF_TRUCK,
         cancelReason: reason,
@@ -550,14 +571,26 @@ export class OrderWorkflowService {
 
   /**
    * Billing takes an order off its truck before release. It returns to staging, or stays where it is if the godown or a
-   * hold has it. An invoiced order back on a loading truck goes back to the depot, keeping its invoice and freight.
+   * hold has it. An invoiced order back on a loading truck goes back to the depot, keeping its invoice and freight; so does one
+   * invoiced by a release of its trip that did not finish (0.2.0 step 5-11b, D2-60): its number is never deleted or reused, and
+   * it is settled from the depot (sent again, or a credit note). Neither is taken while the trip is releasing.
    */
   async revokeFromTrip(actor: Actor, companyId: string, orderId: string, dto: RevokeOrderDto) {
     const order = await this.orders.findOrThrow(companyId, orderId);
     const reloading = isReloading(order);
-    if (!reloading) this.orders.assertBeforeRelease(order, 'revoked from its truck');
+    const unfinished = isInvoicedUnreleased(order);
+    if (!reloading && !unfinished) this.orders.assertBeforeRelease(order, 'revoked from its truck');
     if (!order.deliveryTripId) {
       throw new ConflictException({ error: ERROR_CODES.NOT_ON_TRUCK, message: `${order.orderNo} is not on a truck.`, details: { orderId: order.id } });
+    }
+    // Its trip being released: logistics is issuing the invoices (0.2.0 F10). A revoke now could leave an invoice for an order
+    // off the truck, so it waits; once released, the supervisor takes the order off instead
+    if (!reloading && (await this.logistics.isReleasing(order.deliveryTripId))) {
+      throw new ConflictException({
+        error: ERROR_CODES.TRIP_RELEASING,
+        message: `${order.tripNumber ?? 'Its trip'} is being released: its invoices are being issued. Try again in a moment; once it is released, ask the supervisor to take ${order.orderNo} off the truck.`,
+        details: { orderId: order.id, tripId: order.deliveryTripId },
+      });
     }
 
     const now = new Date();
@@ -565,14 +598,23 @@ export class OrderWorkflowService {
     const trip = order.tripNumber ?? tripId;
     const reason = dto.reason?.trim() || null;
     const onTruck = order.status === OrderStatus.LOADING || order.status === OrderStatus.LOAD_CHECKED;
-    const next = reloading ? OrderStatus.RETURNED_TO_DEPOT : onTruck ? OrderStatus.VERIFIED : order.status;
+    const next = reloading || unfinished ? OrderStatus.RETURNED_TO_DEPOT : onTruck ? OrderStatus.VERIFIED : order.status;
     const after =
       next === OrderStatus.VERIFIED
         ? 'back in dispatch staging'
         : next === OrderStatus.RETURNED_TO_DEPOT
-          ? `back at the depot, still invoiced as ${order.invoiceNo}`
+          ? `back at the depot, still invoiced as ${invoiceText(order.invoiceNo)}${unfinished ? ' (invoiced by a release that did not finish)' : ''}`
           : `stays ${next}`;
     const row = await this.prisma.$transaction(async (tx) => {
+      // Invoiced since it was read (compliance's document_minted of a release that did not finish, 0.2.0 step 5-11b): it never goes
+      // back to staging with an invoice standing; read again, it is revoked to the depot
+      if (next !== OrderStatus.RETURNED_TO_DEPOT && (await this.lockedInvoice(tx, order.id)).invoicedAt) {
+        throw new ConflictException({
+          error: ERROR_CODES.ORDER_INVALID_STATE,
+          message: `${order.orderNo} was invoiced while this was being done; reload it and revoke again: it goes back to the depot with its invoice.`,
+          details: { orderId: order.id },
+        });
+      }
       await this.lifecycle.transition(
         tx,
         order,
@@ -587,6 +629,9 @@ export class OrderWorkflowService {
         orderId: order.id,
         orderNo: order.orderNo,
         tripId,
+        // The trip's number and the invoice it keeps (0.2.0 step 5-11b): inventory bills the card of an order back at the depot
+        tripNumber: order.tripNumber ?? null,
+        invoiceNo: order.invoiceNo ?? null,
         status: next,
         reason,
         revokedBy: actor.id,
@@ -728,7 +773,16 @@ export class OrderWorkflowService {
         recheckRequestedAt: null,
       });
       await this.recordCheck(tx, order, event.flaggedBy);
+      await this.recordIssues(tx, order, flagged.map((d) => d.reason));
     });
+  }
+
+  /** GET /orders?issue=: each reason flagged on the order, kept once, as discrepancyReasons gathers them (never taken away). */
+  private async recordIssues(tx: Prisma.TransactionClient, order: OrderWithItems, reasons: DiscrepancyReason[]) {
+    const each = [...new Set(reasons)];
+    if (each.length === 0) return;
+    // One already kept stays as it was (the primary key (id, reason))
+    await tx.orderIssue.createMany({ data: each.map((reason) => ({ id: order.id, reason, companyId: order.companyId, createdAt: order.createdAt })), skipDuplicates: true });
   }
 
   /** GET /orders?checkedBy=: the person checked the order, kept once however often they did. */
@@ -768,9 +822,10 @@ export class OrderWorkflowService {
         continue;
       }
 
-      // An order minted through POST /orders/:id/mint-invoice keeps that number and date
-      const invoiceNo = order.invoiceNo ?? stop.invoiceNo;
-      if (order.invoiceNo && order.invoiceNo !== stop.invoiceNo) {
+      // An order minted through POST /orders/:id/mint-invoice keeps that number and date. The number may still be pending from Tally
+      // on both (0.2.0 step 4-2): the order is invoiced all the same (invoicedAt) and document_minted brings the number, maybe before
+      // this event (another topic), so the transaction below reads the order again under its lock
+      if (order.invoiceNo && stop.invoiceNo && order.invoiceNo !== stop.invoiceNo) {
         this.logger.error(`trip_released ${event.tripId}: order ${order.orderNo} is ${order.invoiceNo}, event says ${stop.invoiceNo}; keeping ${order.invoiceNo}`);
       }
 
@@ -778,30 +833,39 @@ export class OrderWorkflowService {
       const priority = stop.stopPriority ?? order.tripStopPriority;
       const onTruck = `${trip} stop ${priority}${event.vehicleReg ? ` on ${event.vehicleReg}` : ''}`;
       const grandTotal = first && stop.grandTotal !== undefined ? dec(stop.grandTotal) : order.grandTotal;
-      // The invoice's value is compliance's, its freight inside the rounding: the order's parts keep adding up to it
+      // The invoice's value is compliance's, its freight inside the rounding: the order's parts keep adding up to it. Freight comes
+      // with its GST at 18% (0.2.0 D2-52), so what moves is the freight and its tax
       const extraCharges = first ? dec(stop.extraCharges ?? order.extraCharges) : dec(order.extraCharges);
-      const roundOff = dec(order.roundOff).plus(grandTotal.minus(order.grandTotal)).minus(extraCharges.minus(dec(order.extraCharges)));
+      const freightMoved = freightWithGst(extraCharges, order.isInterState).minus(freightWithGst(dec(order.extraCharges), order.isInterState));
+      const roundOff = dec(order.roundOff).plus(grandTotal.minus(order.grandTotal)).minus(freightMoved);
       const rounded = roundOff.abs().lt(1);
-      if (!rounded) this.logger.error(`trip_released ${event.tripId}: ${order.orderNo} comes to another total than its invoice ${invoiceNo} (${grandTotal.toFixed(2)}); its round-off is kept`);
+      if (!rounded) this.logger.error(`trip_released ${event.tripId}: ${order.orderNo} comes to another total than its invoice ${invoiceText(order.invoiceNo ?? stop.invoiceNo)} (${grandTotal.toFixed(2)}); its round-off is kept`);
       const onCredit = first && order.paymentMode === 'CREDIT';
-      // Terms read before the loop (another database): every charged customer is in termsOf, or creditTermsOf threw. The due
-      // date runs from the invoice date: one minted earlier (POST /orders/:id/mint-invoice) keeps its own, else the release (D-C1)
-      const due = onCredit ? invoiceDueDate(termsOf.get(order.customerId)!, order.invoicedAt, releasedAt) : null;
-      // The invoice's moment and business date, stored once (P9): an invoice minted earlier keeps both
-      const invoicedAt = order.invoicedAt ?? releasedAt;
-      const invoiceDate = order.invoiceDate ? fromDbDate(order.invoiceDate) : businessDateOf(invoicedAt);
 
       await this.prisma.$transaction(async (tx) => {
+        // The invoice as it stands now, under the order's lock: what document_minted stamped first (number, date, IRN, e-Way Bill) wins
+        const held = await this.lockedInvoice(tx, order.id);
+        const invoiceNo = held.invoiceNo ?? stop.invoiceNo ?? null;
+        // Terms read before the loop (another database): every charged customer is in termsOf, or creditTermsOf threw. The due
+        // date runs from the invoice date: one minted earlier (POST /orders/:id/mint-invoice) keeps its own, else the release (D-C1)
+        const due = onCredit ? invoiceDueDate(termsOf.get(order.customerId)!, held.invoicedAt, releasedAt) : null;
+        // The invoice's moment and business date, stored once (P9): an invoice minted or numbered earlier keeps both
+        const invoicedAt = held.invoicedAt ?? releasedAt;
+        const invoiceDate = held.invoiceDate ? fromDbDate(held.invoiceDate) : businessDateOf(invoicedAt);
+        // The stop's papers as the release got them; never over an IRN or e-Way Bill number the order already holds
+        const keepIrn = !!this.jsonObject(held.einvoice).irn;
+        const keepEwb = !!this.jsonObject(held.ewayBill).ewbNo;
         await this.lifecycle.transition(
           tx,
           order,
           OrderStatus.ASSIGNED_TO_VEHICLE,
           actor,
           first
-            ? act('ASSIGNED_TO_VEHICLE', `Invoice ${invoiceNo}; released on ${onTruck}`)
-            : act('RERELEASED', `Already invoiced as ${invoiceNo}; out again on ${onTruck}, no new invoice`),
+            ? act('ASSIGNED_TO_VEHICLE', `Invoice ${invoiceText(invoiceNo)}; released on ${onTruck}`)
+            : act('RERELEASED', `Already invoiced as ${invoiceText(invoiceNo)}; out again on ${onTruck}, no new invoice`),
           {
-            invoiceNo,
+            // A number pending from Tally is never written as null
+            ...(invoiceNo ? { invoiceNo } : {}),
             invoicedAt,
             invoiceDate: toDbDate(invoiceDate),
             deliveryTripId: event.tripId,
@@ -810,8 +874,8 @@ export class OrderWorkflowService {
             tripStopPriority: priority,
             tripDriverId: tripDriverFor(event.tripId, driver, order),
             // Null while the IRP has not answered: never a write, so a later IRN is not overwritten
-            ...(stop.einvoice ? { einvoice: stop.einvoice } : {}),
-            ...(stop.ewayBill ? { ewayBill: stop.ewayBill } : {}),
+            ...(stop.einvoice && !keepIrn ? { einvoice: stop.einvoice } : {}),
+            ...(stop.ewayBill && !keepEwb ? { ewayBill: stop.ewayBill } : {}),
             ...(first
               ? {
                   releasedAt,
@@ -854,10 +918,13 @@ export class OrderWorkflowService {
     const references = collection.map((c) => c.reference?.trim()).filter(Boolean).join(', ');
     const actor = { id: event.deliveredByDriverId, role: SYSTEM_ROLE('logistics-dispatch-service') };
     const receiver = event.receiverName ?? 'customer';
+    const deliveredAt = event.deliveredAt ? new Date(event.deliveredAt) : new Date();
     await this.prisma.$transaction((tx) =>
       this.lifecycle.transition(tx, order, OrderStatus.DELIVERED, actor, act('DELIVERED', `Received by ${receiver}; POD photo captured${collected.gt(0) ? `; ${formatInr(collected)} collected` : ''}`), {
         deliveredByDriverId: event.deliveredByDriverId,
-        deliveredAt: event.deliveredAt ? new Date(event.deliveredAt) : new Date(),
+        deliveredAt,
+        // Late or on time, stored for GET /orders?late= (0.2.0 step 5-15, Q17): wantedBy changes only while the order is a draft, never after delivery
+        deliveredLate: deliveredLateOf(deliveredAt, order.wantedBy),
         podPhotoUrl: event.podPhotoUrl ?? null,
         podReceiverName: event.receiverName ?? null,
         podNotes: event.notes ?? null,
@@ -879,7 +946,7 @@ export class OrderWorkflowService {
     const orders = await this.findManyForEvent((event.stops ?? []).map((s) => s.orderId));
     for (const s of event.stops ?? []) {
       const order = orders.get(s.orderId);
-      const returned = order?.status === OrderStatus.RETURNED_TO_DEPOT ? ` (already invoiced as ${order.invoiceNo}; the e-Way Bill Part B is updated at release)` : '';
+      const returned = order?.status === OrderStatus.RETURNED_TO_DEPOT ? ` (already invoiced as ${invoiceText(order.invoiceNo)}; the e-Way Bill Part B is updated at release)` : '';
       // A price hold is not left here, but the trip is recorded so the approval returns the order to its truck
       const moved = await this.applyDispatchMove(
         s.orderId,
@@ -910,16 +977,8 @@ export class OrderWorkflowService {
     }
   }
 
-  // Security gate found a shortage or damage: back to the godown. Stale flags are ignored.
-  /** The godown asked for a recheck on its own route: the same recheck as POST /orders/:id/recheck. A redelivery finds it done. */
-  async handleInventoryRecheck(event: { orderId: string; reason: string; requestedBy: string }) {
-    const order = await this.findForEvent(event.orderId);
-    if (!order || !RECHECK_FROM_STATUSES.includes(order.status) || !isEditable(order)) return;
-    const names = await this.staff.namesOf([event.requestedBy]);
-    const by = names.get(event.requestedBy);
-    const detail = `Recheck requested${by ? ` by ${shortName(by, '')}` : ''}${order.deliveryTripId ? ` on ${order.tripNumber ?? order.deliveryTripId}` : ''}: ${event.reason}`;
-    await this.startRecheck({ id: event.requestedBy, role: SYSTEM_ROLE('inventory-godown-service') }, order, event.reason, act('RECHECK_REQUESTED', detail));
-  }
+  // choice.inventory.recheck_requested (the godown's own recheck route) was removed in 0.2.0 step 5-14 (API-CLEANUP section 2):
+  // a recheck is POST /orders/:id/recheck alone, and security's flag (handleLoadFlagged) sends the order back the same way
 
   /**
    * The godown could not reserve the stock. The blueprint refuses the submit with this message and the order stays with
@@ -951,6 +1010,9 @@ export class OrderWorkflowService {
         data: { reservedQty: ZERO, loaded: false, verifiedQty: null, batchId: null, ...CLEAR_DISCREPANCY },
       });
       await tx.creditOverride.updateMany({ where: { orderId: order.id, status: 'PENDING' }, data: { status: 'WITHDRAWN', decidedAt: new Date() } });
+      // What it counted on the supervisor's allowance today comes back (0.2.0 F14), as on a price rejection: the draft sells
+      // nothing until it is submitted again, and that submit counts it afresh. An earlier day's count stays counted
+      if (order.creditAllowanceId) await this.allowances.returnFor(tx, order, OrderStatus.DRAFT, actor);
       if (tripId) {
         await this.lifecycle.publish(tx, KAFKA_EVENTS.ORDER_REVOKED, order.id, {
           orderId: order.id,
@@ -964,6 +1026,7 @@ export class OrderWorkflowService {
     });
   }
 
+  // Security gate found a shortage or damage: back to the godown. Stale flags are ignored.
   async handleLoadFlagged(event: { orderId: string; lineId?: string; issue?: string; reason: string; by: string }) {
     const order = await this.findForEvent(event.orderId);
     if (!order || !RECHECK_FROM_STATUSES.includes(order.status) || !isEditable(order)) return;
@@ -1022,7 +1085,7 @@ export class OrderWorkflowService {
       { ASSIGNED_TO_VEHICLE: OrderStatus.RETURNED_TO_DEPOT, OUT_FOR_DELIVERY: OrderStatus.RETURNED_TO_DEPOT },
       act(
         'STOP_REMOVED',
-        `Taken off ${where} and returned to the depot by ${shortName(name, event.by ?? 'the supervisor')}: ${event.reason ?? ''}. Keeps invoice ${order.invoiceNo}${order.einvoice ? ', its IRN' : ''}${order.ewayBill ? ' and its e-Way Bill' : ''}; stock stays billed`,
+        `Taken off ${where} and returned to the depot by ${shortName(name, event.by ?? 'the supervisor')}: ${event.reason ?? ''}. Keeps invoice ${invoiceText(order.invoiceNo)}${order.einvoice ? ', its IRN' : ''}${order.ewayBill ? ' and its e-Way Bill' : ''}; stock stays billed`,
       ),
       OFF_TRUCK,
       event.by,
@@ -1101,71 +1164,126 @@ export class OrderWorkflowService {
   }
 
   // ---------------------------------------------------------------------------
-  // Statutory events from compliance-einvoice-service, the only minter of invoice numbers
+  // Statutory events from compliance-einvoice-service, the owner of the invoice documents
   // ---------------------------------------------------------------------------
 
   /**
-   * Stamps the document on the order, including an IRN the retry worker obtained after the release.
-   * invoicedAt becomes the document date so GSTR months stay right. Raised more than once per document:
-   * only a change writes, so a redelivery adds no audit entry. The status is never touched.
+   * Stamps the document on the order: its number, including one Tally gave after the order was invoiced (0.2.0 step 4-2: compliance
+   * sends document_minted only once the number is there, after it applied tally-sync's voucher.numbered), and an IRN or e-Way Bill
+   * the retry worker obtained later. invoicedAt becomes the document date so GSTR months stay right. Raised more than once per
+   * document, each time with a new eventId: it is applied by what it changes, under the order's lock, so a redelivery, a copy, or an
+   * older event arriving after a newer one writes nothing and adds no audit entry. A number replaces another only when the sale's voucher
+   * was deleted in Tally and sent again (tallyGone). The status is never touched.
    */
   async handleDocumentMinted(event: ComplianceEnvelope<DocumentMintedPayload>) {
     const doc = event.payload;
-    // A credit note is not the order's invoice
+    // A credit note is not the order's invoice; nor is an event without the number (the number comes first, then the IRN)
     if (!doc?.orderId || !doc.docNo || doc.docType !== 'INV') return;
 
-    const order = await this.findForEvent(doc.orderId);
-    if (!order) return;
-    if (order.invoiceNo && order.invoiceNo !== doc.docNo) {
-      this.logger.error(`document_minted: order ${order.orderNo} is ${order.invoiceNo}, event says ${doc.docNo}; keeping ${order.invoiceNo}`);
-      return;
-    }
-
-    const previousEinvoice = this.jsonObject(order.einvoice);
-    const previousEway = this.jsonObject(order.ewayBill);
-    // The document's moment (RFC 3339) and its business date (YYYY-MM-DD), as compliance numbered it (P9)
-    const documentAt = doc.invoicedAt ? parseInstant(doc.invoicedAt) : order.invoicedAt;
-    const documentDate = doc.invoiceDate ? parseBusinessDate(doc.invoiceDate) : order.invoiceDate ? fromDbDate(order.invoiceDate) : documentAt ? businessDateOf(documentAt) : null;
-    const irnIsNew = !!doc.irn && previousEinvoice.irn !== doc.irn;
-    const ewbIsNew = !!doc.ewbNo && previousEway.ewbNo !== doc.ewbNo;
-    const dateIsNew = documentAt?.getTime() !== order.invoicedAt?.getTime() || documentDate !== fromDbDate(order.invoiceDate);
-    if (order.invoiceNo === doc.docNo && !irnIsNew && !ewbIsNew && !dateIsNew) return;
-
-    const data: Prisma.SalesOrderUpdateManyMutationInput = {
-      invoiceNo: doc.docNo,
-      invoicedAt: documentAt,
-      invoiceDate: documentDate ? toDbDate(documentDate) : null,
-      // The event has no QR or validity: what the generate-documents response stored is kept
-      ...(irnIsNew ? { einvoice: { ...previousEinvoice, irn: doc.irn, ackNo: doc.ackNo, isSandbox: doc.isSandbox } } : {}),
-      ...(ewbIsNew ? { ewayBill: { ...previousEway, ewbNo: doc.ewbNo, status: doc.ewayBillStatus, isSandbox: doc.isSandbox } } : {}),
-    };
+    const found = await this.findForEvent(doc.orderId);
+    if (!found) return;
     const actor = { id: event.actorId ?? 'system', role: SYSTEM_ROLE('compliance-einvoice-service') };
 
     try {
       await this.prisma.$transaction(async (tx) => {
-        const res = await tx.salesOrder.updateMany({
-          where: { id: order.id, OR: [{ invoiceNo: null }, { invoiceNo: doc.docNo }] },
-          data,
-        });
-        if (res.count === 1) {
-          await this.lifecycle.audit(
-            tx,
-            order.id,
-            order.status,
-            order.status,
-            actor,
-            `Document ${doc.docNo}: e-Invoice ${doc.einvoiceStatus}, e-Way Bill ${doc.ewayBillStatus}`,
-          );
+        // The order as it stands under its lock: a trip release and copies of this event wait their turn here
+        const order = { ...found, ...(await this.lockedInvoice(tx, found.id)) };
+        if (order.invoiceNo && order.invoiceNo !== doc.docNo && order.tallyGone !== 'REMOVED') {
+          this.logger.error(`document_minted: order ${order.orderNo} is ${order.invoiceNo}, event says ${doc.docNo}; keeping ${order.invoiceNo}`);
+          return;
         }
+        const previousEinvoice = this.jsonObject(order.einvoice);
+        const previousEway = this.jsonObject(order.ewayBill);
+        // The document's moment (RFC 3339) and its business date (YYYY-MM-DD), as compliance issued it (P9). Never null with the
+        // number: invoicedAt is the invoiced state (0.2.0 piece 13)
+        const documentAt = doc.invoicedAt ? parseInstant(doc.invoicedAt) : (order.invoicedAt ?? new Date());
+        const documentDate = doc.invoiceDate ? parseBusinessDate(doc.invoiceDate) : order.invoiceDate ? fromDbDate(order.invoiceDate) : businessDateOf(documentAt);
+        const irnIsNew = !!doc.irn && previousEinvoice.irn !== doc.irn;
+        const ewbIsNew = !!doc.ewbNo && previousEway.ewbNo !== doc.ewbNo;
+        const dateIsNew = documentAt.getTime() !== order.invoicedAt?.getTime() || documentDate !== fromDbDate(order.invoiceDate);
+        if (order.invoiceNo === doc.docNo && !irnIsNew && !ewbIsNew && !dateIsNew) return;
+
+        await tx.salesOrder.updateMany({
+          where: { id: order.id },
+          data: {
+            invoiceNo: doc.docNo,
+            ...(order.invoiceNo !== doc.docNo ? { tallyGone: null } : {}),
+            invoicedAt: documentAt,
+            invoiceDate: toDbDate(documentDate),
+            // The event has no QR or validity: what the generate-documents response stored is kept
+            ...(irnIsNew ? { einvoice: { ...previousEinvoice, irn: doc.irn, ackNo: doc.ackNo, isSandbox: doc.isSandbox } } : {}),
+            ...(ewbIsNew ? { ewayBill: { ...previousEway, ewbNo: doc.ewbNo, status: doc.ewayBillStatus, isSandbox: doc.isSandbox } } : {}),
+          },
+        });
+        await this.lifecycle.audit(tx, order.id, order.status, order.status, actor, `Document ${doc.docNo}: e-Invoice ${doc.einvoiceStatus}, e-Way Bill ${doc.ewayBillStatus}`);
       });
     } catch (err) {
-      // The number is on another order: retrying can never succeed, so do not block the partition
+      // Another order still has the number: its voucher was deleted in Tally, and the message that says so (handleSaleNumbered, another
+      // topic) is on its way. Waited out, then parked for a person: compliance never gives two invoices one number
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        this.logger.error(`document_minted: invoice ${doc.docNo} is already on another order, not stamped on ${order.orderNo}`);
-        return;
+        throw new ServiceUnavailableException({ error: ERROR_CODES.NUMBER_ON_ANOTHER_ORDER, message: `Invoice ${doc.docNo} is still on another order, not stamped on ${found.orderNo} yet` });
       }
       throw err;
     }
+  }
+
+  /**
+   * Locks the order's row for this transaction and reads its invoice as it stands now (0.2.0 step 4-2): document_minted and a trip
+   * release take this lock, so neither writes over what the other stamped, whichever topic is read first.
+   */
+  private async lockedInvoice(tx: Prisma.TransactionClient, orderId: string) {
+    await tx.$queryRaw`SELECT 1 FROM sales_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+    return tx.salesOrder.findUniqueOrThrow({
+      where: { id: orderId },
+      select: { invoiceNo: true, tallyGone: true, invoicedAt: true, invoiceDate: true, einvoice: true, ewayBill: true, status: true },
+    });
+  }
+
+  /** A person deleted or cancelled the sale's voucher in Tally, or it is there again: marked, for the list's filter and the number. */
+  async handleSaleStanding({ companyId, docId, standing }: { companyId: string; docId: string; standing: string }): Promise<boolean> {
+    if (!['IN_TALLY', 'CANCELLED', 'REMOVED'].includes(standing)) return false;
+    const { count } = await this.prisma.salesOrder.updateMany({ where: { id: docId, companyId }, data: { tallyGone: standing === 'IN_TALLY' ? null : standing } });
+    return count === 1;
+  }
+
+  /**
+   * Tally's number of a sale: the sales that had it before were deleted there, so they are marked, and document_minted can give it to
+   * this one. A sale sent again that got its own number back is in Tally again.
+   */
+  async handleSaleNumbered(event: { companyId: string; docId: string; number: string; removedDocIds: string[] }): Promise<boolean> {
+    const invoiceNo = event.number.trim();
+    const freed = await this.prisma.salesOrder.updateMany({ where: { id: { in: event.removedDocIds }, companyId: event.companyId, invoiceNo }, data: { tallyGone: 'REMOVED' } });
+    const back = await this.prisma.salesOrder.updateMany({ where: { id: event.docId, companyId: event.companyId, invoiceNo, tallyGone: { not: null } }, data: { tallyGone: null } });
+    return freed.count + back.count > 0;
+  }
+
+  /**
+   * 0.2.0 step 4-3: the number Tally gave a counter receipt (tally-sync's voucher.numbered, kind RECEIPT, docId the receipt's id).
+   * Receivables saves a receipt of a series Tally numbers without a number and answers the counter with receiptNo null; the order
+   * keeps the receipt's id (receiptId, its ERP reference) and stores the number here, so the order and its views show it.
+   * Compare-and-set where the order has no number yet (sales_orders_receipt_pending_idx), so a redelivery, a copy, or eight at
+   * once write once and audit once; a number already held is replaced only by that of a receipt sent again (previousNumber). A receipt that is no order's (a collection, a delivery
+   * receipt, or one whose order is not saved yet) changes nothing: receivables holds that receipt's number.
+   * Receivables takes the same number from the same event for its own receipt (it owns the receipt and its clash guards).
+   * Answers whether an order took it.
+   */
+  async handleReceiptNumbered(event: { eventId: string; companyId: string; docId: string; number: string; previousNumber?: string }): Promise<boolean> {
+    const number = event.number.trim();
+    if (!number) return false;
+    const held = event.previousNumber && event.previousNumber !== number ? { OR: [{ receiptNo: null }, { receiptNo: event.previousNumber }] } : { receiptNo: null };
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.salesOrder.findFirst({
+        where: { companyId: event.companyId, receiptId: event.docId, ...held },
+        select: { id: true, orderNo: true, status: true },
+      });
+      if (!order) return false;
+      const { count } = await tx.salesOrder.updateMany({ where: { id: order.id, receiptId: event.docId, ...held }, data: { receiptNo: number } });
+      if (count !== 1) return false;
+      const actor = { id: 'tally-sync-service', role: SYSTEM_ROLE('tally-sync-service') };
+      await this.lifecycle.audit(tx, order.id, order.status, order.status, actor, `Receipt ${number}: numbered by Tally`);
+      this.logger.log(`Order ${order.orderNo}: receipt ${number} from Tally (${event.eventId})`);
+      return true;
+    });
   }
 
   /**

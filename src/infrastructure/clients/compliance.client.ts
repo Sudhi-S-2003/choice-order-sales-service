@@ -6,7 +6,9 @@ export interface GeneratedDocuments {
   documentId: string;
   orderId: string;
   docType: string;
-  invoiceNo: string;
+  // Null while Tally numbers the series and has not given the number yet (0.2.0 step 4-1): the document is issued all the same
+  // (invoicedAt) and its number arrives as choice.compliance.document_minted (step 4-2)
+  invoiceNo: string | null;
   // Null until the IRP has answered; the retry worker's result arrives as choice.compliance.document_minted
   einvoice: Record<string, unknown> | null;
   ewayBill: Record<string, unknown> | null;

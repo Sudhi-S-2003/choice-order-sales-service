@@ -19,7 +19,6 @@ import {
  * Consumes inventory-stock-events and logistics-trip-events to drive order status:
  *  - choice.inventory.verified       -> VERIFIED
  *  - choice.inventory.discrepancy    -> DISCREPANCY_FLAGGED
- *  - choice.inventory.recheck_requested -> RECHECK, the godown having asked on its own route
  *  - choice.inventory.reservation_failed -> back to DRAFT with the godown's message
  *  - choice.logistics.trip_released  -> ASSIGNED_TO_VEHICLE (invoice, e-invoice, e-way bill stamped)
  *  - choice.logistics.delivered      -> DELIVERED
@@ -85,9 +84,6 @@ export class OrderEventsConsumer implements OnApplicationBootstrap, OnModuleDest
           break;
         case KAFKA_EVENTS.INVENTORY_DISCREPANCY:
           await this.workflow.handleInventoryDiscrepancy(value as InventoryDiscrepancyEvent);
-          break;
-        case KAFKA_EVENTS.INVENTORY_RECHECK_REQUESTED:
-          await this.workflow.handleInventoryRecheck(value);
           break;
         case KAFKA_EVENTS.INVENTORY_RESERVATION_FAILED:
           await this.workflow.handleReservationFailed(value);

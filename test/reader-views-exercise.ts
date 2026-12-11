@@ -40,6 +40,11 @@ check('A forgotten, misplaced or wider grant is found', () => {
   assert.deepStrictEqual(readerFindings(file({ grants: 'GRANT SELECT ON v_a, v_b TO choice_x_reader; GRANT SELECT ON v_a TO PUBLIC;' })), ['v_a granted to PUBLIC']);
   assert.deepStrictEqual(readerFindings(`CREATE ROLE choice_x_reader LOGIN; REVOKE ALL ON ALL TABLES IN SCHEMA public FROM choice_x_reader; GRANT SELECT ON v_a TO choice_x_reader; CREATE VIEW v_a AS SELECT 1;`), ['v_a is granted before it is made']);
   assert.strictEqual(readerFindings('CREATE VIEW v_a AS SELECT 1;').length, 1);
+  // A GRANT spelt out in a message for the superuser (a HINT) is text, not a grant of this file; the same words outside a
+  // literal still are, and a "--" or an apostrophe inside a literal does not hide what follows it
+  const hint = `DO $$ BEGIN RAISE EXCEPTION 'no admin' USING HINT = format('Run: GRANT choice_x_reader TO %I WITH ADMIN OPTION; -- then sync', current_user); END $$;`;
+  assert.deepStrictEqual(readerFindings(file({ before: hint })), []);
+  assert.deepStrictEqual(readerFindings(file({ before: `SELECT 'it''s -- fine'; GRANT choice_x_reader TO someone WITH ADMIN OPTION;` })), ['more than reading is granted: GRANT choice_x_reader TO someone WITH ADMIN OPTION']);
 });
 
 for (const [name, ok, detail] of results) console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `\n      ${detail}` : ''}`);

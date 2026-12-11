@@ -19,12 +19,15 @@ import { OrderLifecycleService } from '../src/modules/orders/order-lifecycle.ser
 import { OrdersController } from '../src/modules/orders/orders.controller';
 import { OrdersService } from '../src/modules/orders/orders.service';
 import { OutboxService } from '../src/infrastructure/messaging/outbox.service';
+import { seedId } from '../prisma/seed-ids';
+/** A test row's id by its readable name (D2-22b: ids are uuid columns): the same name gives the same id. */
+const tid = (name: string): string => seedId(`test:${name}`);
 
 Logger.overrideLogger(false);
 
 const url = process.env.DRAFT_SALE_TEST_DATABASE_URL;
 const amt = (n: number | string) => new Prisma.Decimal(n);
-const actor = { id: 'usr-bil', role: 'BILLING' };
+const actor = { id: tid('usr-bil'), role: 'BILLING' };
 const rules = { companyStateCode: '32', warnPct: 80, overdueGraceDays: 30, ewayThreshold: 50000 };
 const customer = (id: string): any => ({
   customerId: id, name: `Customer ${id}`, gstin: null, stateCode: '32', priceLevelCode: null, creditDays: 0, creditCycle: null, active: true, creditLimit: amt(0),
@@ -48,12 +51,12 @@ const priced = (items: any[]) => {
     shelfShort: [],
   };
 };
-const item = (quantity: number, itemId = 'i1') => ({ itemId, godownId: 'g1', quantity, unitPrice: 100 });
+const item = (quantity: number, itemId = tid('i1')) => ({ itemId, godownId: tid('g1'), quantity, unitPrice: 100 });
 const form = (over: Record<string, unknown> = {}): any => ({
-  customerId: 'c1', priceLevel: 'INSTITUTIONAL', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: false, priority: 'STANDARD', items: [item(2)], ...over,
+  customerId: tid('c1'), priceLevel: 'INSTITUTIONAL', deliveryRequired: true, paymentMode: 'CREDIT', submitToInventory: false, priority: 'STANDARD', items: [item(2)], ...over,
 });
 const sale = (orderId: string, quantity = 3): any => ({
-  order: { orderId, customerId: 'c1', priceLevel: 'INSTITUTIONAL', paymentMode: 'CASH', priority: 'STANDARD', items: [item(quantity), item(1, 'i2')] },
+  order: { orderId, customerId: tid('c1'), priceLevel: 'INSTITUTIONAL', paymentMode: 'CASH', priority: 'STANDARD', items: [item(quantity), item(1, tid('i2'))] },
   payment: { components: [{ mode: 'CASH', amount: quantity * 100 + 100 }], creditAmount: 0 },
 });
 const codeOf = (e: any) => e?.getResponse?.().error ?? String(e?.message ?? e);
@@ -79,7 +82,7 @@ async function main() {
 
   const prisma = new PrismaClient({ datasources: { db: { url } } });
   const lifecycle = new OrderLifecycleService(new OutboxService());
-  const customerReader: any = { getCreditSnapshot: async (id: string) => customer(id) };
+  const customerReader: any = { getCreditSnapshot: async (id: string) => customer(id), activeCounterReceipt: async () => null };
   const settings: any = { getSettings: async () => rules, liveDocuments: async () => [] };
   const pricing: any = { priceOrder: async (_c: any, items: any[]) => priced(items), assertStock: async () => undefined, assertLevel: async () => undefined };
   const allowances = new CreditAllowanceService(prisma as any, lifecycle, customerReader, { namesOf: async () => new Map() } as any);
@@ -88,7 +91,7 @@ async function main() {
   const receipts: any = {
     recordCounterReceipt: async (_t: string, _c: string, body: any) => {
       if (down.receipt) throw down.receipt;
-      return { id: `rct-${body.orderId}`, receiptNo: `RCT-${body.orderId}` };
+      return { id: tid(`rct-${body.orderId}`), receiptNo: `RCT-${body.orderId}` };
     },
   };
   const compliance: any = {
@@ -105,15 +108,15 @@ async function main() {
 
   try {
     await check('The draft becomes the sale: number, document link, owner kept; the sent lines; a second click and an edit are refused', async () => {
-      const id = await draftOf({ sourceDocumentId: 'doc-1' });
+      const id = await draftOf({ sourceDocumentId: tid('doc-1') });
       const createdAt = new Date(Date.now() - 3 * 86_400_000);
-      await prisma.salesOrder.update({ where: { id }, data: { createdAt, billingOwnerId: 'usr-took-over' } });
+      await prisma.salesOrder.update({ where: { id }, data: { createdAt, billingOwnerId: tid('usr-took-over') } });
       const before = await read(id);
       const done: any = await sell(sale(id));
       const after = await read(id);
       assert.deepStrictEqual([done.id, done.orderNo, done.status, done.receiptNo], [id, before.orderNo, 'COMPLETED_COUNTER', `RCT-${id}`]);
-      assert.deepStrictEqual([after.sourceDocumentId, after.billingOwnerId, after.billingAgentId, after.deliveryRequired, after.grandTotal.toString()], ['doc-1', 'usr-took-over', 'usr-bil', false, '400']);
-      assert.deepStrictEqual(after.items.map((i) => [i.itemId, i.requestedQty.toString()]).sort(), [['i1', '3'], ['i2', '1']]);
+      assert.deepStrictEqual([after.sourceDocumentId, after.billingOwnerId, after.billingAgentId, after.deliveryRequired, after.grandTotal.toString()], [tid('doc-1'), tid('usr-took-over'), tid('usr-bil'), false, '400']);
+      assert.deepStrictEqual(after.items.map((i) => [i.itemId, i.requestedQty.toString()]).sort(), [[tid('i1'), '3'], [tid('i2'), '1']].sort());
       assert.strictEqual(await prisma.salesOrder.count(), 1, 'no second order');
       assert.ok(new Date(down.minted[0].issuedAt).getTime() > createdAt.getTime() + 2 * 86_400_000, 'dated at the sale, not at the draft');
       const events = (await prisma.outboxEvent.findMany()).map((e) => e.value as any).filter((e) => e.eventType === 'choice.order.counter_completed');
@@ -130,7 +133,10 @@ async function main() {
       await assert.rejects(sell(sale(id)), (e) => codeOf(e) === 'COUNTER_RECEIPT_MISMATCH');
       down.receipt = null;
       const after = await read(id);
-      assert.deepStrictEqual({ ...after, updatedAt: null }, { ...before, updatedAt: null });
+      // The sale's write and its undo each move the Tally stamp and version (0.2.0 pieces 12 and 13): bookkeeping, not the draft
+      const plain = (o: typeof before) => ({ ...o, updatedAt: null, tallyChangedAt: null, tallyVersion: null });
+      assert.deepStrictEqual(plain(after), plain(before));
+      assert.ok(after.tallyVersion > before.tallyVersion, 'a sale that was undone is still a change the views announce');
       await edit(id);
       await sell(sale(id));
       assert.strictEqual((await read(id)).status, OrderStatus.COMPLETED_COUNTER);
@@ -177,7 +183,7 @@ async function main() {
       const id = await draftOf();
       await assert.rejects(counter.counterSale(actor, 'tok', 'FS', sale(id)), (e) => codeOf(e) === 'ORDER_NOT_FOUND');
       const controller: any = Object.assign(Object.create(OrdersController.prototype), { counterSales: { counterSale: async () => 'sold' } });
-      const user = (permissions: string[]): any => ({ id: 'u', roleCode: 'BILLING', permissions });
+      const user = (permissions: string[]): any => ({ id: tid('u'), roleCode: 'BILLING', permissions });
       await assert.rejects(controller.counterSale(user(['order:counter_sale']), 'tok', 'CTL', sale(id)), (e: any) => e.getStatus() === 403);
       assert.strictEqual(await controller.counterSale(user(['order:counter_sale', 'order:update']), 'tok', 'CTL', sale(id)), 'sold');
       await prisma.salesOrder.update({ where: { id }, data: { status: OrderStatus.CANCELLED } });

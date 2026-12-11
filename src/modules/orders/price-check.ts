@@ -204,7 +204,7 @@ export interface DiscountCheck {
   amount: Decimal;
   reason: DiscountReason | null;
   note: string | null;
-  /** Invoice value before the discount (taxable + GST + freight). */
+  /** Invoice value before the discount (taxable + GST + freight with its 18% GST, D2-52). */
   gross: Decimal;
   pct: Decimal | null;
   limitAmount: Decimal;
@@ -313,6 +313,7 @@ export function checkPrices(
     input.items.map((l) => lineAmounts(l.quantity, l.unitPrice, factsOf(l.itemId).gstRate, input.isInterState)),
     input.extraCharges ?? 0,
     0,
+    input.isInterState,
   );
   const gross = grossBeforeDiscount(totals);
   const amount = round2(new D(input.discountAmount ?? 0));

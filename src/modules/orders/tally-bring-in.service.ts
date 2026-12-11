@@ -1,11 +1,12 @@
 import { BadRequestException, ConflictException, HttpException, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { OrderPriority, OrderStatus, Prisma, SalesChannel } from '@prisma/client';
+import { OrderPriority, OrderStatus, Prisma, RecordOrigin, SalesChannel } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerCreditSnapshot, CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
 import { InventoryReaderService } from '../../infrastructure/readers/inventory-reader.service';
 import { CHANNEL_LABEL, ERROR_CODES, seriesPrefixFor } from '../../common/constants/business.constants';
 import { BUSINESS_ZONE, businessDateOf, businessToday, isRealDate, parseBusinessDate, toDbDate } from '../../common/utils/date.util';
+import { financialYearOf } from '../../common/utils/financial-year.util';
 import { lineAmounts, OrderTotals } from '../../common/utils/gst-calc.util';
 import { PRICE_DECIMALS } from '../../common/utils/customer-price.util';
 import { dec, formatInr, ZERO } from '../../common/utils/money.util';
@@ -13,7 +14,7 @@ import { act, Actor, OrderLifecycleService } from './order-lifecycle.service';
 import { OrderPricingService, PricedLine } from './order-pricing.service';
 import { OrdersService } from './orders.service';
 import { CounterSalesService, SettledPayment } from './counter-sales.service';
-import { assertCustomerInBook, channelAuditNote, channelPriceLevel, OrderChannel, resolveOrderChannel } from './channel-policy';
+import { assertCustomerInBook, channelAuditNote, channelPriceLevel, OrderChannel, resolveOrderChannel, placeOfSupplyOf } from './channel-policy';
 import { NO_DISCOUNT, PriceCheck } from './price-check';
 import { OrderWithItems } from './order-view.mapper';
 import { TallyBringInDto } from './dto/order.dto';
@@ -32,11 +33,27 @@ export const BRING_IN_REASONS = {
   TOTAL_DIFFERS: 'TOTAL_DIFFERS',
   FUTURE_DATE: 'FUTURE_DATE',
   STEP_CLOSED: 'STEP_CLOSED',
+  // The customer has no state, so no place of supply (0.2.0 D2-48)
+  CUSTOMER_STATE_MISSING: 'CUSTOMER_STATE_MISSING',
 } as const;
 
 /** 409 BRING_IN_REFUSED: nothing was created. */
 export function bringInRefused(message: string, reason: string, details: Record<string, unknown> = {}): ConflictException {
   return new ConflictException({ error: ERROR_CODES.BRING_IN_REFUSED, message, details: { reason, ...details } });
+}
+
+/** placeOfSupplyOf as a bring-in refusal: 409 BRING_IN_REFUSED, details.reason CUSTOMER_STATE_MISSING, nothing created. */
+function placeOfSupplyOrRefuse(customer: Pick<CustomerCreditSnapshot, 'customerId' | 'name' | 'stateCode'>): string {
+  try {
+    return placeOfSupplyOf(customer);
+  } catch (err) {
+    if (!(err instanceof ConflictException)) throw err;
+    throw bringInRefused(
+      `${customer.name} has no state on the customer master, so the place of supply is not known. Set the customer's state first: nothing was created.`,
+      BRING_IN_REASONS.CUSTOMER_STATE_MISSING,
+      { customerId: customer.customerId },
+    );
+  }
 }
 
 /**
@@ -46,6 +63,14 @@ export function bringInRefused(message: string, reason: string, details: Record<
 export function voucherInstant(voucherDate: string, now: Date = new Date(), zone: string = BUSINESS_ZONE): Date {
   if (voucherDate === businessDateOf(now, zone)) return now;
   return new Date(Temporal.PlainDate.from(parseBusinessDate(voucherDate)).toZonedDateTime({ timeZone: zone, plainTime: '12:00' }).epochMilliseconds);
+}
+
+/**
+ * 0.2.0 step 5-1: the days of the financial year starting in `fyStart` (financial-year.util.ts), for a `date` column: 1 April
+ * inclusive, the next 1 April exclusive. An invoice number is unique within one such year.
+ */
+export function financialYearDays(fyStart: number): { start: string; end: string } {
+  return { start: `${fyStart}-04-01`, end: `${fyStart + 1}-04-01` };
 }
 
 /** Wholly on account: no tender, no receipt, the whole total charged to the customer's ledger. */
@@ -78,6 +103,7 @@ interface Plan {
   seriesPrefix: string;
   stateCode: string;
   isInterState: boolean;
+  settingsVersion: number;
   priceLevel: string;
   lines: PricedLine[];
   totals: OrderTotals;
@@ -147,7 +173,8 @@ export class TallyBringInService {
         ? { ok: true, docId: order.id, docNo: order.invoiceNo }
         : { docId: order.id, docNo: order.invoiceNo, orderId: order.id, orderNo: order.orderNo };
     }
-    if (order.status === OrderStatus.DRAFT && order.tallyMasterId !== null) {
+    // A brought-in draft (D2-40 origin TALLY) left by a compliance timeout
+    if (order.status === OrderStatus.DRAFT && order.origin === RecordOrigin.TALLY) {
       if (dto.dryRun) return { ok: true, docId: order.id };
       const customer = await this.customerReader.getCreditSnapshot(order.customerId);
       return this.finish(actor, token, companyId, dto, order, customer);
@@ -172,15 +199,16 @@ export class TallyBringInService {
       throw bringInRefused(`Tally dates this sale ${dto.tallyOrigin.voucherDate}, after today. Correct the date in Tally first.`, BRING_IN_REASONS.FUTURE_DATE);
     }
 
-    await this.assertNumberFree(companyId, dto.invoiceNo);
+    await this.assertNumberFree(companyId, dto.invoiceNo, dto.tallyOrigin.voucherDate);
     const customer = await this.customerOf(companyId, dto.customerId);
 
     // The voucher type decides the channel; a customer on another channel is billed there with that as the reason
     const reason = dto.channel === customer.channel ? undefined : `Brought in from Tally: the voucher is a ${CHANNEL_LABEL[dto.channel]} sale`;
     const channel = resolveOrderChannel(customer, dto.channel, reason);
     const seriesPrefix = seriesPrefixFor(companyId, channel.channel);
-    const { companyStateCode } = await this.settings.getSettings(companyId);
-    const stateCode = customer.stateCode || companyStateCode;
+    const { companyStateCode, settingsVersion } = await this.settings.getSettings(companyId);
+    // The place of supply is the customer's state, never the company's in its place (0.2.0 D2-48): an empty one refuses the bring-in
+    const stateCode = placeOfSupplyOrRefuse(customer);
     const isInterState = stateCode !== companyStateCode;
     const priceLevel = channelPriceLevel(customer, channel.channel as SalesChannel);
 
@@ -235,25 +263,31 @@ export class TallyBringInService {
         { appTotal: totals.grandTotal.toNumber(), tallyTotal: dto.tallyTotal },
       );
     }
-    return { customer, channel, seriesPrefix, stateCode, isInterState, priceLevel, lines, totals, check, at };
+    return { customer, channel, seriesPrefix, stateCode, isInterState, settingsVersion, priceLevel, lines, totals, check, at };
   }
 
   /**
-   * A number is used when an order, a compliance document or a customer bill of this book carries it. invoiceNo is unique per
-   * book (company), as each book has its own series and GSTIN. The two cross-service reads fail closed (503).
+   * A number is used when an order, a compliance document or a customer bill of this book carries it in the sale's financial year.
+   * invoiceNo is unique per book (company), as each book has its own series and GSTIN, and per financial year (0.2.0 step 5-1: 1 April
+   * to 31 March of the voucher's date; the same number in another year is another invoice). The two cross-service reads fail closed (503).
    */
-  private async assertNumberFree(companyId: string, invoiceNo: string) {
+  private async assertNumberFree(companyId: string, invoiceNo: string, voucherDate: string) {
+    const year = financialYearDays(financialYearOf(voucherDate));
     const used = (holder: string | null) =>
       bringInRefused(
         `The app already has invoice ${invoiceNo}${holder ? ` (${holder})` : ''}. Two documents cannot share a number: settle it in Tally, or resolve this with a note.`,
         BRING_IN_REASONS.NUMBER_USED,
         { invoiceNo },
       );
-    const order = await this.prisma.salesOrder.findUnique({ where: { companyId_invoiceNo: { companyId, invoiceNo } }, select: { orderNo: true } });
+    // On sales_orders_companyId_invoiceNo_invoiceFy_key: the number's few orders, this year's by their invoice date
+    const order = await this.prisma.salesOrder.findFirst({
+      where: { companyId, invoiceNo, tallyGone: null, invoiceDate: { gte: toDbDate(year.start), lt: toDbDate(year.end) } },
+      select: { orderNo: true },
+    });
     if (order) throw used(order.orderNo);
-    const doc = await this.settings.invoiceDocument(companyId, invoiceNo);
+    const doc = await this.settings.invoiceDocument(companyId, invoiceNo, year);
     if (doc) throw used(null);
-    const bill = await this.customerReader.billWithRef(companyId, invoiceNo);
+    const bill = await this.customerReader.billWithRef(companyId, invoiceNo, year);
     if (bill) throw used(bill.opening ? 'an opening bill' : 'a customer bill');
   }
 
@@ -307,6 +341,7 @@ export class TallyBringInService {
           sisterCompany: customer.sisterCompany,
           customerId: customer.customerId,
           customerName: customer.name,
+          customerType: customer.customerType,
           customerGstin: customer.gstin,
           billingAgentId: actor.id,
           billingOwnerId: actor.id,
@@ -317,6 +352,7 @@ export class TallyBringInService {
           deliveryRequired: false,
           placeOfSupply: plan.stateCode,
           isInterState: plan.isInterState,
+          settingsVersion: plan.settingsVersion,
           ...this.orders.totalsData(totals),
           paymentMode: 'CREDIT',
           creditReasons: [],
@@ -324,6 +360,7 @@ export class TallyBringInService {
           tallyMasterId: origin.masterId,
           tallyVoucherNo: origin.voucherNo?.trim() || null,
           tallyBroughtInBy: actor.id,
+          origin: RecordOrigin.TALLY, // D2-40: typed in Tally and brought in
           // The voucher's date, kept on every attempt so a retry cannot move the document to another GST month
           createdAt: plan.at,
           items: { create: lines.map((l) => this.orders.itemData(l, true)) },

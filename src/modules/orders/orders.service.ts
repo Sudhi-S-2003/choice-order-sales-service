@@ -1,5 +1,5 @@
 import { BadRequestException, Injectable, Logger, NotFoundException, ConflictException, UnprocessableEntityException } from '@nestjs/common';
-import { CreditStatus, DiscrepancyReason, OrderItem, OrderStatus, Prisma, SalesChannel } from '@prisma/client';
+import { CreditStatus, DiscrepancyReason, OrderItem, OrderStatus, Prisma, RecordOrigin, SalesChannel } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService, CustomerCreditSnapshot } from '../../infrastructure/readers/customer-reader.service';
 import { ComplianceSettingsReaderService } from '../../infrastructure/readers/compliance-settings-reader.service';
@@ -7,7 +7,7 @@ import { LogisticsReaderService } from '../../infrastructure/readers/logistics-r
 import { StaffReaderService } from '../../infrastructure/readers/staff-reader.service';
 import { allowanceMayPass, CreditCheck, creditCheckFor, CreditCoverage, coveredAmount, NO_COVERAGE } from './credit-policy';
 import { AllowanceClaim, CreditAllowanceService } from './credit-allowance.service';
-import { assertCustomerActive, assertCustomerInBook, channelAuditNote, channelPriceLevel, OrderChannel, resolveOrderChannel } from './channel-policy';
+import { assertCustomerActive, assertCustomerInBook, channelAuditNote, channelPriceLevel, deliveryOf, OrderChannel, resolveOrderChannel, placeOfSupplyOf, ShipToData, shipToChanged, shipToData, shipToInputOf, shipToNote, storedShipTo } from './channel-policy';
 import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
 import { OrderPricingService, PricedLine } from './order-pricing.service';
 import { CreateOrderDto, AdjustOrderDto, ListOrderAuditQueryDto, ListOrdersQueryDto, UsePickedBatchDto } from './dto/order.dto';
@@ -17,12 +17,13 @@ import { ERROR_CODES, KAFKA_EVENTS, seriesPrefixFor } from '../../common/constan
 import { priceInr } from '../../common/utils/customer-price.util';
 import { formatInr, toNumber, ZERO } from '../../common/utils/money.util';
 import { addDays, businessToday, formatBusinessDate, startOfBusinessDay, toDbDate } from '../../common/utils/date.util';
-import { auditAction, CLEAR_DISCREPANCY, isEditable, isReloading, OrderWithItems, reservationFields, staffRef, toOrderSummary, toOrderView, toRecentActivity } from './order-view.mapper';
+import { auditAction, CLEAR_DISCREPANCY, isEditable, isInvoicedUnreleased, isReloading, OrderWithItems, reservationFields, staffRef, toOrderSummary, toOrderView, toRecentActivity } from './order-view.mapper';
 import { checkedByWhere, deliveredLateWhere, driverWhere } from './order-list-filters';
 import { orderListPlan } from './order-list-plan';
 import { approvalCovers, NO_DISCOUNT, PriceApproval, PriceCheck, rateOverrideDetails, resolveDiscount } from './price-check';
 import { DUPLICATE_SCAN_LIMIT, DUPLICATE_WINDOW_MS, duplicateWarnings, OrderWarning } from './duplicate-check';
 import { countOf } from '../../common/utils/plural.util';
+import { invoiceText } from '../../common/utils/invoice-number.util';
 
 const RATE_OVERRIDE_NOTE = 'RATE_OVERRIDE: ';
 const OVERVIEW_RECENT_ENTRIES = 8;
@@ -164,8 +165,9 @@ export class OrdersService {
     const channel = resolveOrderChannel(customer, dto.channel, dto.channelReason);
     const seriesPrefix = seriesPrefixFor(companyId, channel.channel);
     const wantedBy = this.wantedByOf(dto.wantedBy, dto.deliveryRequired);
-    const { companyStateCode } = await this.settings.getSettings(companyId);
-    const stateCode = customer.stateCode || companyStateCode;
+    const { companyStateCode, settingsVersion } = await this.settings.getSettings(companyId);
+    const shipTo = shipToData(dto.shipTo, dto.thirdPartyDelivery);
+    const stateCode = placeOfSupplyOf(customer, deliveryOf(shipTo));
     const isInterState = stateCode !== companyStateCode;
 
     await this.pricing.assertLevel(companyId, dto.priceLevel);
@@ -205,6 +207,7 @@ export class OrdersService {
           sisterCompany: customer.sisterCompany,
           customerId: dto.customerId,
           customerName: customer.name,
+          customerType: customer.customerType,
           customerGstin: customer.gstin,
           billingAgentId: actor.id,
           billingOwnerId: actor.id,
@@ -215,6 +218,9 @@ export class OrdersService {
           deliveryRequired: dto.deliveryRequired,
           placeOfSupply: stateCode,
           isInterState,
+          ...shipTo,
+          // The settings version the order was priced under (0.2.0 D2-47, for audit)
+          settingsVersion,
           ...this.totalsData(totals),
           discountReason: discount.reason,
           discountNote: discount.note,
@@ -234,6 +240,7 @@ export class OrdersService {
       const none = OrderStatus.DRAFT;
       if (discount.change) await this.lifecycle.audit(tx, created.id, none, none, actor, act('DISCOUNT_SET', `${orderNo}: ${discount.change}`));
       if (channel.reason) await this.lifecycle.audit(tx, created.id, none, none, actor, channelAuditNote(customer, channel, seriesPrefix, orderNo));
+      if (shipTo.shipToName) await this.lifecycle.audit(tx, created.id, none, none, actor, act('SHIP_TO_SET', `${orderNo}: ${shipToNote(shipTo)}`));
       await this.auditRateOverrides(tx, created, none, check, priceLevel, actor, dto.submitToInventory);
       await this.lifecycle.audit(tx, created.id, none, status, actor, this.intakeNote(status, check, credit));
       if (claim) await this.allowances.record(tx, claim, created, status, actor);
@@ -276,8 +283,10 @@ export class OrdersService {
     // A draft kept for its own customer is an order already placed; moving it to a deactivated customer is not
     if (dto.customerId !== order.customerId) assertCustomerActive(customer);
     const channel = resolveOrderChannel(customer, dto.channel, dto.channelReason);
-    const { companyStateCode } = await this.settings.getSettings(companyId);
-    const stateCode = customer.stateCode || companyStateCode;
+    const { companyStateCode, settingsVersion } = await this.settings.getSettings(companyId);
+    // The whole form: no Ship to on it means none
+    const shipTo = shipToData(dto.shipTo, dto.thirdPartyDelivery);
+    const stateCode = placeOfSupplyOf(customer, deliveryOf(shipTo));
     await this.pricing.assertLevel(companyId, dto.priceLevel, order.priceLevel);
 
     return this.saveDraft(actor, order, {
@@ -294,6 +303,7 @@ export class OrdersService {
       header: {
         customerId: dto.customerId,
         customerName: customer.name,
+        customerType: customer.customerType,
         customerGstin: customer.gstin,
         sisterCompany: customer.sisterCompany,
         channel: channel.channel,
@@ -305,7 +315,10 @@ export class OrdersService {
         wantedBy: this.wantedByOf(dto.wantedBy, dto.deliveryRequired),
         placeOfSupply: stateCode,
         isInterState: stateCode !== companyStateCode,
+        ...shipTo,
+        settingsVersion,
       },
+      shipTo,
     });
   }
 
@@ -326,6 +339,8 @@ export class OrdersService {
       channel: OrderChannel | null;
       adjusted: boolean;
       header: Prisma.SalesOrderUpdateManyMutationInput & { customerId?: string; isInterState?: boolean; seriesPrefix?: string };
+      // The Ship to the save writes (its columns are in header too), for the audit trail; absent, it stays as it is
+      shipTo?: ShipToData;
     },
   ) {
     this.assertNotBeingSold(order);
@@ -369,7 +384,8 @@ export class OrdersService {
     const channelChanged = !!input.channel && (input.channel.channel !== order.channel || input.channel.reason !== order.channelReason);
 
     const { updated, credit } = await this.prisma.$transaction(async (tx) => {
-      await this.lockFreeDraft(tx, order);
+      // The draft as it was read (0.2.0 F20): another save, or a sale, since then refuses this one, never overwritten by it
+      await this.lockFreeDraft(tx, order, order.updatedAt, 'edit');
       const { credit, claim } = await this.passUnderAllowance(tx, decided, { companyId: order.companyId, customerId }, order);
       const status: OrderStatus = !input.submit
         ? OrderStatus.DRAFT
@@ -400,6 +416,9 @@ export class OrdersService {
         await this.lifecycle.audit(tx, order.id, draft, draft, actor, act('ADJUSTED', `Lines adjusted; new total ${formatInr(totals.grandTotal)}`));
       }
       if (discount.change) await this.lifecycle.audit(tx, order.id, draft, draft, actor, act('DISCOUNT_SET', `${order.orderNo}: ${discount.change}`));
+      if (input.shipTo && shipToChanged(storedShipTo(order), input.shipTo)) {
+        await this.lifecycle.audit(tx, order.id, draft, draft, actor, act('SHIP_TO_SET', `${order.orderNo}: ${shipToNote(input.shipTo)}`));
+      }
       if (channelChanged && input.channel?.reason && input.customer) {
         const prefix = seriesPrefixFor(order.companyId, input.channel.channel);
         await this.lifecycle.audit(tx, order.id, draft, draft, actor, channelAuditNote(input.customer, input.channel, prefix, order.orderNo));
@@ -441,6 +460,7 @@ export class OrdersService {
     const order = await this.findOrThrow(companyId, orderId);
     this.assertBeforeRelease(order, 'edited');
     await this.pricing.assertLevel(companyId, dto.priceLevel, order.priceLevel);
+    const place = await this.editedShipTo(order, dto);
 
     if (order.status === OrderStatus.DRAFT) {
       return this.saveDraft(actor, order, {
@@ -454,7 +474,8 @@ export class OrdersService {
         customer: null,
         channel: null,
         adjusted: true,
-        header: {},
+        header: place ? { ...place.shipTo, placeOfSupply: place.placeOfSupply, isInterState: place.isInterState } : {},
+        shipTo: place?.shipTo,
       });
     }
 
@@ -471,7 +492,8 @@ export class OrdersService {
         companyId,
         customerId: order.customerId,
         priceLevel,
-        isInterState: order.isInterState,
+        // A Ship to of another state moves the place of supply, so the tax is split again on it (0.2.0 D2-52)
+        isInterState: place?.isInterState ?? order.isInterState,
         extraCharges: order.extraCharges,
         discount,
         // The minimum it was submitted with (A7), and its own reservation counted as free again
@@ -484,6 +506,10 @@ export class OrdersService {
     const { plans, removed, changes, contentChanged } = this.planLineEdits(order, lines, check);
     if (dto.priceLevel && dto.priceLevel !== order.priceLevel) changes.unshift(`price level ${order.priceLevel} → ${dto.priceLevel}`);
     if (discount.change) changes.push(discount.change);
+    if (place?.changed) {
+      changes.push(shipToNote(place.shipTo));
+      if (place.placeOfSupply !== order.placeOfSupply) changes.push(`place of supply ${order.placeOfSupply} → ${place.placeOfSupply}`);
+    }
     if (changes.length === 0) {
       throw new BadRequestException({ error: ERROR_CODES.NO_CHANGES, message: `Nothing on ${order.orderNo} was changed.` });
     }
@@ -510,6 +536,8 @@ export class OrdersService {
     const tripRef = order.deliveryTripId;
 
     const { updated, credit } = await this.prisma.$transaction(async (tx) => {
+      // The order as it was read (0.2.0 F20): another edit, or any change since, refuses this one, never overwritten by it
+      await this.lockAsRead(tx, order);
       const { credit, claim } = await this.passUnderAllowance(tx, decided, order, order);
       const route = this.routeAfterEdit(order, { priceHeld, creditHold: credit.hold, toPick, kept, contentChanged, check, credit, trip });
       if (removed.length > 0) {
@@ -534,6 +562,7 @@ export class OrdersService {
       await this.auditRateOverrides(tx, order, prev, check, priceLevel, actor, true);
       await this.lifecycle.transition(tx, order, route.status, actor, route.note, {
         ...this.totalsData(totals),
+        ...(place ? { ...place.shipTo, placeOfSupply: place.placeOfSupply, isInterState: place.isInterState } : {}),
         discountReason: discount.reason,
         discountNote: discount.note,
         priceLevel,
@@ -579,6 +608,23 @@ export class OrdersService {
     });
 
     return this.adjustResponse(updated, credit);
+  }
+
+  /**
+   * An edit's Ship to (0.2.0 D2-52), before invoicing: null when the edit leaves it alone. shipTo absent keeps the stored one, null
+   * clears it, an object replaces it; thirdPartyDelivery absent keeps the tick (false once the Ship to is cleared). The place of
+   * supply is decided again by placeOfSupplyOf, read before any transaction: the customer's state from its view, the company's
+   * from the settings.
+   */
+  private async editedShipTo(order: OrderWithItems, dto: AdjustOrderDto) {
+    if (dto.shipTo === undefined && dto.thirdPartyDelivery === undefined) return null;
+    const stored = storedShipTo(order);
+    const input = dto.shipTo === undefined ? shipToInputOf(stored) : dto.shipTo;
+    const third = dto.thirdPartyDelivery ?? (dto.shipTo === null ? false : stored.thirdPartyDelivery);
+    const shipTo = shipToData(input, third);
+    const [customer, { companyStateCode }] = await Promise.all([this.customerReader.getCreditSnapshot(order.customerId), this.settings.getSettings(order.companyId)]);
+    const placeOfSupply = placeOfSupplyOf(customer, deliveryOf(shipTo));
+    return { shipTo, placeOfSupply, isInterState: placeOfSupply !== companyStateCode, changed: shipToChanged(stored, shipTo) };
   }
 
   /**
@@ -788,6 +834,10 @@ export class OrdersService {
     if (query.tripId) where.deliveryTripId = query.tripId;
     if (query.paymentMode) where.paymentMode = query.paymentMode;
     if (query.deliveryRequired !== undefined) where.deliveryRequired = query.deliveryRequired;
+    if (query.customerType) where.customerType = query.customerType;
+    if (query.creditStatus) where.creditStatus = query.creditStatus;
+    if (query.billingAgentId) where.billingAgentId = query.billingAgentId;
+    if (query.tally) Object.assign(where, query.tally === 'IN_TALLY' ? { invoiceNo: { not: null }, tallyGone: null } : { tallyGone: query.tally });
     const createdAt = dateRange(query.from, query.to);
     if (createdAt) where.createdAt = createdAt;
     const invoicedAt = dateRange(query.invoiceFrom, query.invoiceTo);
@@ -804,11 +854,14 @@ export class OrdersService {
     const byChecker = query.checkedBy && sortBy === 'createdAt' ? query.checkedBy : null;
     if (query.checkedBy && !byChecker) and.push(checkedByWhere(query.checkedBy));
     if (query.checkedBy && query.driverId) and.push(driverWhere(query.driverId));
-    if (query.late !== undefined) and.push(deliveredLateWhere(query.late, query.deliveredFrom, query.deliveredTo));
+    if (query.late !== undefined) and.push(deliveredLateWhere(query.late));
     if (and.length) where.AND = and;
+    // An issue in creation order is read on order_issues (listIssued); a checker's list, or another order, checks it on each order
+    const byIssue = query.issue && sortBy === 'createdAt' && !byChecker ? query.issue : null;
+    if (query.issue && !byIssue) where.discrepancyReasons = { has: query.issue };
 
     // page or cursor over the same order; invoicedAt is null until the order is billed, and never inside invoice dates (AGENT.md §3.3)
-    const { rows, pagination, nextCursor } = byChecker ? await this.listChecked(companyId, byChecker, query, where) : await boundedList(
+    const { rows, pagination, nextCursor } = byChecker ? await this.listChecked(companyId, byChecker, query, where) : byIssue ? await this.listIssued(companyId, byIssue, query, where) : await boundedList(
       query,
       { sortBy, sortOrder: query.sortOrder, nullable: sortBy === 'invoicedAt' && !invoicedAt, date: sortBy !== 'orderNo' },
       where,
@@ -818,15 +871,37 @@ export class OrdersService {
     );
     const lines = await this.lineCounts(rows.map((o) => o.id));
 
-    const staffIds = rows.flatMap((o) => [o.inventoryCheckerId, o.tripDriverId, o.deliveredByDriverId]).filter((id): id is string => !!id);
+    // The page's people, named in one read of the staff directory (0.2.0 step 2a-1, B1): the billing agent too, whom ?billingAgentId= names
+    const staffIds = rows.flatMap((o) => [o.inventoryCheckerId, o.tripDriverId, o.deliveredByDriverId, o.billingAgentId]).filter((id): id is string => !!id);
     const names = await this.listStaffNames([...new Set(staffIds)]);
     const items = rows.map((o) => ({
       ...toOrderSummary({ ...o, _count: { items: lines.get(o.id) ?? 0 } }),
       inventoryChecker: staffRef(o.inventoryCheckerId, names),
       tripDriver: staffRef(o.tripDriverId, names),
       deliveredByDriver: staffRef(o.deliveredByDriverId, names),
+      billingAgent: staffRef(o.billingAgentId, names),
     }));
     return { items, pagination, nextCursor };
+  }
+
+  /**
+   * The orders with one flagged reason in creation order: a page of order_issues (companyId, reason, createdAt, id), then those
+   * orders. The other filters are checked on each order of theirs, as listChecked does.
+   */
+  private async listIssued(companyId: string, reason: DiscrepancyReason, query: ListOrdersQueryDto, { companyId: _, createdAt, ...order }: Prisma.SalesOrderWhereInput) {
+    const where: Prisma.OrderIssueWhereInput = { companyId, reason };
+    if (createdAt) where.createdAt = createdAt as Prisma.DateTimeFilter;
+    if (Object.keys(order).length) where.order = { is: order };
+    const { rows: issues, pagination, nextCursor } = await boundedList(
+      query,
+      { sortBy: 'createdAt', sortOrder: query.sortOrder, date: true },
+      where,
+      (args) => this.prisma.orderIssue.findMany({ ...args, select: { id: true, createdAt: true } }),
+      (args) => this.prisma.orderIssue.count(args),
+    );
+    const orders = issues.length ? await this.prisma.salesOrder.findMany({ where: { id: { in: issues.map((i) => i.id) } }, take: issues.length }) : [];
+    const byId = new Map(orders.map((o) => [o.id, o]));
+    return { rows: issues.flatMap((i) => byId.get(i.id) ?? []), pagination, nextCursor };
   }
 
   /**
@@ -1045,7 +1120,8 @@ export class OrdersService {
         details: { orderId: order.id, status: order.status },
       });
     }
-    if (order.tallyMasterId != null) {
+    // Brought in from Tally (D2-40 origin TALLY): only repeating the bring-in finishes it
+    if (order.origin === RecordOrigin.TALLY) {
       throw new ConflictException({
         error: ERROR_CODES.BROUGHT_IN_FROM_TALLY,
         message: `${order.orderNo} is being brought in from Tally. Bring it into the app again from the Tally console to finish it.`,
@@ -1069,7 +1145,7 @@ export class OrdersService {
    * Takes the draft's row lock inside the transaction that changes it, while no counter sale is in flight on it: an edit and a
    * sale of the same draft at once, one wins. `unchangedSince` (a sale): nor was it changed since it was read.
    */
-  async lockFreeDraft(tx: Prisma.TransactionClient, order: OrderWithItems, unchangedSince?: Date) {
+  async lockFreeDraft(tx: Prisma.TransactionClient, order: OrderWithItems, unchangedSince?: Date, action: 'edit' | 'sell' = unchangedSince ? 'sell' : 'edit') {
     const res = await tx.salesOrder.updateMany({
       where: {
         id: order.id,
@@ -1081,10 +1157,24 @@ export class OrdersService {
     });
     if (res.count === 1) return;
     const now = await tx.salesOrder.findUnique({ where: { id: order.id }, include: { items: true } });
-    if (now) this.assertFreeDraft(now, unchangedSince ? 'sell' : 'edit');
+    if (now) this.assertFreeDraft(now, action);
     throw new ConflictException({
       error: ERROR_CODES.ORDER_INVALID_STATE,
       message: `Order ${order.orderNo} was modified concurrently; reload and retry`,
+      details: { orderId: order.id },
+    });
+  }
+
+  /**
+   * An edit of an order already placed (0.2.0 F20): its row lock, taken first in the edit's transaction, on the order as the
+   * edit read it (its status and updatedAt). Another edit, a move by another service, or any change since refuses this one.
+   */
+  private async lockAsRead(tx: Prisma.TransactionClient, order: OrderWithItems) {
+    const res = await tx.salesOrder.updateMany({ where: { id: order.id, status: order.status, updatedAt: order.updatedAt }, data: { updatedAt: new Date() } });
+    if (res.count === 1) return;
+    throw new ConflictException({
+      error: ERROR_CODES.ORDER_INVALID_STATE,
+      message: `Order ${order.orderNo} changed while this edit was being made; reload it and edit again`,
       details: { orderId: order.id },
     });
   }
@@ -1096,22 +1186,34 @@ export class OrdersService {
     if (isReloading(order) || order.status === OrderStatus.RETURNED_TO_DEPOT) {
       throw new ConflictException({
         error: ERROR_CODES.ORDER_ALREADY_INVOICED,
-        message: `${order.orderNo} is already invoiced as ${order.invoiceNo} (returned to the depot); it can no longer be ${action}. Take it off the truck instead if it should not go.`,
+        message: `${order.orderNo} is already invoiced as ${invoiceText(order.invoiceNo)} (returned to the depot); it can no longer be ${action}. Take it off the truck instead if it should not go.`,
         details,
       });
     }
+    // Invoiced by a release of its trip that did not finish (0.2.0 step 5-11b, D2-60): the trip has not been released, let alone
+    // started; it can still be revoked, back to the depot with its invoice
+    if (isInvoicedUnreleased(order)) {
+      throw new ConflictException({
+        error: ERROR_CODES.ORDER_ALREADY_INVOICED,
+        message: `${order.orderNo} was invoiced as ${invoiceText(order.invoiceNo)} by a release of ${order.tripNumber ?? 'its trip'} that did not finish; it can no longer be ${action}. Release the trip again, or revoke the order: it goes back to the depot with its invoice.`,
+        details,
+      });
+    }
+    // Only a trip on the road has started: released and waiting is "released", delivered is "delivered"
+    const onTrip =
+      order.status === OrderStatus.DELIVERED ? ' and delivered' : order.status === OrderStatus.OUT_FOR_DELIVERY ? ' and the trip has started' : '';
     const where =
       order.status === OrderStatus.COMPLETED_COUNTER
-        ? `was completed at the counter as ${order.invoiceNo}`
+        ? `was completed at the counter as ${invoiceText(order.invoiceNo)}`
         : order.status === OrderStatus.CANCELLED
           ? 'is cancelled'
-          : order.deliveryTripId
-            ? `was released on ${order.tripNumber ?? order.deliveryTripId} as ${order.invoiceNo}${
-                order.status === OrderStatus.ASSIGNED_TO_VEHICLE ? '' : order.status === OrderStatus.DELIVERED ? ' and delivered' : ' and the trip has started'
-              }`
-            : `is ${order.status}`;
+          : order.deliveryTripId && order.releasedAt
+            ? `was released on ${order.tripNumber ?? order.deliveryTripId} as ${invoiceText(order.invoiceNo)}${onTrip}`
+            : order.invoicedAt
+              ? `is already invoiced as ${invoiceText(order.invoiceNo)}`
+              : `is ${order.status}`;
     throw new ConflictException({
-      error: order.invoiceNo ? ERROR_CODES.ORDER_ALREADY_INVOICED : ERROR_CODES.ORDER_INVALID_STATE,
+      error: order.invoicedAt ? ERROR_CODES.ORDER_ALREADY_INVOICED : ERROR_CODES.ORDER_INVALID_STATE,
       message: `${order.orderNo} ${where}; it can no longer be ${action}.`,
       details,
     });

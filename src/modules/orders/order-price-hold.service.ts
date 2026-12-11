@@ -4,7 +4,7 @@ import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerReaderService } from '../../infrastructure/readers/customer-reader.service';
 import { ERROR_CODES, KAFKA_EVENTS } from '../../common/constants/business.constants';
 import { toNumber, ZERO } from '../../common/utils/money.util';
-import { assertCustomerActive, assertCustomerInBook, channelPriceLevel } from './channel-policy';
+import { assertCustomerActive, assertCustomerInBook, channelPriceLevel, placeOfSupplyOf } from './channel-policy';
 import { CreditDecisionDto, PricePreviewDto, UpdatePricingSettingsDto } from './dto/order.dto';
 import { act, Actor, OrderLifecycleService } from './order-lifecycle.service';
 import { OrderPricingService, PricingSettingsView } from './order-pricing.service';
@@ -52,7 +52,9 @@ export class OrderPriceHoldService {
     const { companyStateCode } = await this.settings.getSettings(companyId);
     const check = await this.pricing.check(companyId, dto.customerId, {
       priceLevel: dto.priceLevel ?? channelPriceLevel(customer, dto.channel ?? customer.channel),
-      isInterState: (customer.stateCode || companyStateCode) !== companyStateCode,
+      // The place of supply as the order will have it: the Ship to's state unless third party delivery is ticked (0.2.0 D2-52). A preview
+      // is asked while the form is typed, so a tick with no Ship to state yet is the customer's state, not a refusal
+      isInterState: placeOfSupplyOf(customer, { shipToStateCode: dto.shipToStateCode, thirdPartyDelivery: !!dto.shipToStateCode && dto.thirdPartyDelivery }) !== companyStateCode,
       // A short or expired batch choice shows before the order is sent (A7)
       minShelfLifeDays: customer.minShelfLifeDays,
       items: dto.items,

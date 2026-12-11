@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 // The pg-reader pattern (P9): dates as YYYY-MM-DD text, instants as Dates
 import './pg-types';
 import { ERROR_CODES } from '../../common/constants/business.constants';
+import { noRowForNonUuid, isUuid } from '../../common/utils/uuidv7.util';
 
 export interface OpenHandover {
   handoverId: string;
@@ -35,6 +36,7 @@ export class StaffReaderService implements OnModuleDestroy {
       query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
+    noRowForNonUuid(this.pool, this.logger);
     this.pool.on('error', (err) => this.logger.error(`Staff read pool error: ${err.message}`));
   }
 
@@ -43,10 +45,11 @@ export class StaffReaderService implements OnModuleDestroy {
   }
 
   /** Names by staff id. An id that is not staff, such as "system", is simply absent. A failed read is a 503. */
-  async namesOf(ids: string[]): Promise<Map<string, string>> {
+  async namesOf(all: string[]): Promise<Map<string, string>> {
+    const ids = [...new Set(all.filter(isUuid))];
     if (ids.length === 0) return new Map();
     try {
-      const { rows } = await this.pool.query(`SELECT user_id, name FROM v_staff_directory WHERE user_id = ANY($1::text[])`, [ids]);
+      const { rows } = await this.pool.query(`SELECT user_id, name FROM v_staff_directory WHERE user_id = ANY($1::uuid[])`, [ids]);
       return new Map(rows.map((r) => [r.user_id, r.name]));
     } catch (err: any) {
       this.logger.error(`choice_auth_db read failed: ${err.message}`);

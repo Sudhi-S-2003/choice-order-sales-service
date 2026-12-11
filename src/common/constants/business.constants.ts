@@ -4,21 +4,14 @@ import { OrderStatus, SalesChannel } from '@prisma/client';
  * Choice ERP Order & Sales business constants.
  */
 
-// Fallback only, when compliance's v_system_settings cannot be read: the company master's state code is the one in
-// force. Seller GST state (Kerala = 32); buyers in another state are taxed IGST
-export const SELLER_STATE_CODE = process.env.SELLER_STATE_CODE ?? '32';
-
-// Fallback only, as above: the supervisor's values on PUT /compliance/settings are the ones in force
-export const CREDIT_RULES = {
-  WARN_PCT: Number(process.env.CREDIT_WARN_PCT ?? 80),
-  OVERDUE_GRACE_DAYS: Number(process.env.OVERDUE_GRACE_DAYS ?? 30),
-} as const;
-
 export const PAYMENT_MODES = ['CASH', 'UPI', 'CREDIT'];
+// Receivables' customer types (its CustomerType enum), which an order keeps as customerType: GET /orders?customerType= takes these
+export const CUSTOMER_TYPES = ['HORECA', 'SUPERMARKET', 'RETAIL', 'WALKIN'] as const;
 // The GST rates an item or a document line may carry (the owner, 18 Nov 2026): GST 2.0 (22 Sep 2025) added 40%, and 12% and
 // 28% stay for the goods the business still bills at them. The same list in inventory, order-sales, procurement and
-// document-scan, and in the web client (domain/schemas.ts): change them together.
-export const GST_RATES = [0, 5, 12, 18, 28, 40];
+// document-scan, and in the web client (domain/schemas.ts): change them together. 3% added 2 Dec 2026 (the owner, "accept all
+// these GST rates too", 0.2.0 D2-52): no item is blocked for its rate.
+export const GST_RATES = [0, 3, 5, 12, 18, 28, 40];
 
 export const DOCUMENT_SERIES = {
   ORDER: 'ORD',
@@ -134,6 +127,8 @@ export const KAFKA_TOPICS = {
   INVENTORY_STOCK_EVENTS: 'inventory-stock-events',
   LOGISTICS_TRIP_EVENTS: 'logistics-trip-events',
   COMPLIANCE_STATUTORY_EVENTS: 'compliance-statutory-events',
+  // 0.2.0 step 4-3: tally-sync's voucher.numbered, for the number Tally gave a counter receipt (receivables owns the receipt)
+  TALLY_SYNC_EVENTS: 'tally-sync-events',
 } as const;
 
 export const KAFKA_EVENTS = {
@@ -160,7 +155,6 @@ export const KAFKA_EVENTS = {
   CUSTOMER_PRICE_STALE: 'choice.order.customer_price_stale',
   INVENTORY_VERIFIED: 'choice.inventory.verified',
   INVENTORY_DISCREPANCY: 'choice.inventory.discrepancy',
-  INVENTORY_RECHECK_REQUESTED: 'choice.inventory.recheck_requested',
   INVENTORY_RESERVATION_FAILED: 'choice.inventory.reservation_failed',
   TRIP_ASSIGNED: 'choice.logistics.trip_assigned',
   TRIP_LOAD_CHECKED: 'choice.logistics.trip_load_checked',
@@ -175,14 +169,22 @@ export const KAFKA_EVENTS = {
   // A trip's driver changed after assignment: { tripId, driverId, orderIds }
   TRIP_DRIVER_CHANGED: 'choice.logistics.trip_driver_changed',
   DOCUMENT_MINTED: 'choice.compliance.document_minted',
+  // 0.2.0 step 4-3: tally-sync's number of one of our vouchers (contract 7.3); read here only for a counter receipt (kind RECEIPT)
+  TALLY_VOUCHER_NUMBERED: 'choice.tally.voucher_numbered',
+  // Where Tally has the voucher now: IN_TALLY, CANCELLED (cancelled there by a person) or REMOVED (deleted there)
+  TALLY_VOUCHER_STANDING: 'choice.tally.voucher_standing',
   EINVOICE_CANCELLED: 'choice.compliance.einvoice_cancelled',
   EWAY_BILL_CANCELLED: 'choice.compliance.eway_bill_cancelled',
 } as const;
 
 export const ERROR_CODES = {
+  // A path id not of the shape ids have (SafeIdPipe), or a non-uuid id reaching PostgreSQL (HttpExceptionFilter)
+  INVALID_ID: 'INVALID_ID',
   ORDER_NOT_FOUND: 'ORDER_NOT_FOUND',
   ORDER_ALREADY_INVOICED: 'ORDER_ALREADY_INVOICED',
+  NUMBER_ON_ANOTHER_ORDER: 'NUMBER_ON_ANOTHER_ORDER',
   ORDER_HAS_LIVE_DOCUMENTS: 'ORDER_HAS_LIVE_DOCUMENTS',
+  ORDER_HAS_COUNTER_RECEIPT: 'ORDER_HAS_COUNTER_RECEIPT',
   ORDER_INSUFFICIENT_STOCK: 'ORDER_INSUFFICIENT_STOCK',
   ORDER_CREDIT_BLOCKED: 'ORDER_CREDIT_BLOCKED',
   ORDER_INVALID_STATE: 'ORDER_INVALID_STATE',
@@ -190,6 +192,7 @@ export const ERROR_CODES = {
   OVERRIDE_NOTE_REQUIRED: 'OVERRIDE_NOTE_REQUIRED',
   NO_CHANGES: 'NO_CHANGES',
   NOT_ON_TRUCK: 'NOT_ON_TRUCK',
+  TRIP_RELEASING: 'TRIP_RELEASING',
   DELIVERY_ORDER: 'DELIVERY_ORDER',
   PAST_DATE: 'PAST_DATE',
   UOM_PRECISION: 'UOM_PRECISION',
@@ -205,6 +208,10 @@ export const ERROR_CODES = {
   CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
   // A deactivated customer (M3, release 0.1.0): no new order, customer change or counter sale. Orders already placed go on
   CUSTOMER_INACTIVE: 'CUSTOMER_INACTIVE',
+  // No state on the customer, so no place of supply (0.2.0 D2-48): never the company's own state in its place
+  CUSTOMER_STATE_MISSING: 'CUSTOMER_STATE_MISSING',
+  // A Ship to that cannot decide a place of supply, or a third-party tick without a Ship to (0.2.0 D2-52)
+  SHIP_TO_INVALID: 'SHIP_TO_INVALID',
   // A price level typed on an order that this book does not have, or that is inactive (P6e)
   PRICE_LEVEL_NOT_FOUND: 'PRICE_LEVEL_NOT_FOUND',
   LEVEL_INACTIVE: 'LEVEL_INACTIVE',

@@ -40,3 +40,6 @@ const GST_STATES: Record<string, string> = {
 
 /** "32-Kerala": the place-of-supply format printed on GST invoices. */
 export const placeOfSupplyLabel = (code: string) => `${code}-${GST_STATES[code] ?? 'Unknown'}`;
+
+/** A GST state code of the list above (a Ship to's state, 0.2.0 D2-52): two digits the GST system knows. */
+export const isGstStateCode = (code: string): boolean => Object.prototype.hasOwnProperty.call(GST_STATES, code);

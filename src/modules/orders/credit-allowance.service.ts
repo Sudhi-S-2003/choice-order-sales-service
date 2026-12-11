@@ -144,7 +144,7 @@ export class CreditAllowanceService {
     const [live] = await tx.$queryRaw<LiveAllowanceRow[]>`
       SELECT "id", "kind", "amountPerDay", "startDate", "endDate", "status"
         FROM "credit_allowances"
-       WHERE "companyId" = ${companyId} AND "customerId" = ${customerId} AND "status" = 'ACTIVE'
+       WHERE "companyId" = ${companyId} AND "customerId" = ${customerId}::uuid AND "status" = 'ACTIVE'
          FOR SHARE`;
     if (!live) return null;
     const amountPerDay = dec(live.amountPerDay);

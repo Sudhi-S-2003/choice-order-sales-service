@@ -4,11 +4,13 @@ import {
   ArgumentsHost,
   HttpException,
   HttpStatus,
+  BadRequestException,
   Logger,
 } from '@nestjs/common';
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { runWithLogContext } from '../../infrastructure/logging/log-context';
 import { requestLogContext, requestPath, requestRoute } from '../../infrastructure/logging/request-logging';
+import { ERROR_CODES } from '../constants/business.constants';
 
 const JSON_PARSE_ERROR = /\b(in|after) JSON\b|JSON input|not valid JSON/;
 
@@ -16,6 +18,17 @@ function clientErrorStatus(exception: unknown): number | null {
   if (exception instanceof HttpException || !(exception instanceof Error)) return null;
   const status = (exception as { statusCode?: unknown }).statusCode;
   return typeof status === 'number' && status >= 400 && status < 500 ? status : null;
+}
+
+/**
+ * D2-22b: ids are uuid columns. A value that is not a UUID (an id in the path, a filter, a cursor or a body) reaches
+ * PostgreSQL as the caller's mistake: Prisma raises P2023, a raw query P2010 with 22P02 "invalid input syntax for type
+ * uuid". Both answer 400 INVALID_ID, never a 500. A missing ::uuid cast (42883) is a fault of ours and stays a 500.
+ */
+export function isInvalidUuid(exception: unknown): boolean {
+  const e = exception as { code?: unknown; meta?: { code?: unknown; message?: unknown } } | null;
+  if (e?.code === 'P2023') return true;
+  return e?.code === 'P2010' && e.meta?.code === '22P02' && /type uuid/.test(String(e.meta?.message ?? ''));
 }
 
 @Catch()
@@ -28,6 +41,7 @@ export class HttpExceptionFilter implements ExceptionFilter {
     const request = ctx.getRequest<FastifyRequest>();
 
     // Fastify and its plugins raise their own errors for a client's mistake: too large, bad media type, empty JSON
+    if (isInvalidUuid(exception)) exception = new BadRequestException({ error: ERROR_CODES.INVALID_ID, message: 'An id in the request is not valid' });
     const clientStatus = clientErrorStatus(exception);
     const status =
       exception instanceof HttpException

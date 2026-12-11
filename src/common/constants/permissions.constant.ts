@@ -5,6 +5,9 @@
  */
 
 export const PERMISSIONS = {
+  // Parked Kafka events (0.2.0 F8, N1): read with the settings' view, replayed or dismissed with their manage
+  PARKED_EVENTS_VIEW: 'admin:settings:view',
+  PARKED_EVENTS_MANAGE: 'admin:settings:manage',
   ORDER_CREATE: 'order:create',
   ORDER_READ: 'order:read',
   ORDER_UPDATE: 'order:update',

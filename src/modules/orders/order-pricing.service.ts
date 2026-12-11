@@ -162,7 +162,7 @@ export class OrderPricingService {
       };
     });
 
-    const totals = orderTotals(priced, ctx.extraCharges ?? 0, ctx.discount.amount);
+    const totals = orderTotals(priced, ctx.extraCharges ?? 0, ctx.discount.amount, ctx.isInterState);
     // An invoice for less than nothing is a refund nobody approved, whatever the discount limits say
     if (totals.grandTotal.lt(0)) {
       throw new BadRequestException({ error: 'DISCOUNT_TOO_LARGE', message: 'The discount is larger than the order.' });

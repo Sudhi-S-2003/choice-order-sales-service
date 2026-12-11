@@ -9,9 +9,32 @@ const PAGE_IDS = 'the ids of one page (100) or of one order (200 lines)';
 const R = 'infrastructure/readers/';
 const M = 'modules/orders/';
 
+const SNAPSHOT = 'the settings snapshot (0.2.0 D2-47): one company\'s row, the minute\'s run row or one alert, by its key; the run rows older than a day';
+
 const REGISTER: Record<string, string> = {
+  // Company settings as last known good (0.2.0 D2-47, common/settings/settings-snapshot.ts)
+  'common/settings/settings-snapshot.ts#storeSettings raw': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#storeSettings raw (2)': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#storeSettings raw (3)': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#storeSettings raw (4)': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#storeSettings raw (5)': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#tick raw': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#tick raw (2)': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#tick raw (3)': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#setAlert raw': SNAPSHOT,
+  'common/settings/settings-snapshot.ts#setAlert raw (2)': SNAPSHOT,
+  'infrastructure/settings/settings-snapshot.service.ts#constructor reader': 'v_system_settings: one row per company (two), LIMIT 100',
+  // 0.2.0 step 5-19a: the reader's database watched for the C5 cache line (a pass-through of the snapshot's own statements
+  // above, each by its key) and GET /metrics (src/modules/health/metric-gauges.ts: the timeout, then one capped count)
+  'infrastructure/settings/settings-snapshot.service.ts#$queryRaw raw': "the settings snapshot reader's own statements, passed through: one company by its key",
+  'infrastructure/settings/settings-snapshot.service.ts#watchedDb raw': "the settings snapshot reader's own writes, passed through: one company by its key",
+  'modules/health/metrics.controller.ts#collect raw': 'SET LOCAL statement_timeout: no rows',
+  'modules/health/metrics.controller.ts#collect raw (2)': 'one row: a count capped at COUNT_CAP (100,000) along its index, test:index-plans-db',
+  // Parked Kafka events (0.2.0 F8, N1): one row by its key, written or closed
+  'infrastructure/messaging/parked-events.ts#park raw': 'one row by its key',
+  'infrastructure/messaging/parked-events.service.ts#replay raw': 'one row by its key',
+  'infrastructure/messaging/parked-events.service.ts#resolve raw': 'one row by its key',
   [`${R}compliance-settings-reader.service.ts#liveDocuments reader`]: 'the documents of one order',
-  [`${R}compliance-settings-reader.service.ts#getSettings reader`]: 'one row: a company has one settings row',
   [`${R}customer-reader.service.ts#getCreditSnapshot reader`]: 'one customer by its key',
   [`${R}customer-reader.service.ts#read reader`]: 'the runner of the statements below it, each by one key or by ids of a page',
   [`${R}inventory-reader.service.ts#findCatalogItems reader`]: PAGE_IDS,
@@ -40,7 +63,9 @@ const REGISTER: Record<string, string> = {
   [`${M}order-workflow.service.ts#listCreditOverrides creditOverride.findMany (2)`]: "the list helper's keys of one range: it gives the take",
   [`${M}orders.service.ts#listOrders salesOrder.findMany (2)`]: "the list helper's keys of one range: it gives the take",
   [`${M}orders.service.ts#listChecked salesOrder.findMany`]: 'the ids of one page (100)',
+  [`${M}orders.service.ts#listIssued salesOrder.findMany`]: 'the ids of one page (100)',
   [`${M}credit-allowance.service.ts#claim raw`]: 'one row: one ACTIVE allowance per customer (credit_allowances_one_active_per_customer)',
+  [`${M}order-workflow.service.ts#lockedInvoice raw`]: 'one order by its key, locked FOR UPDATE (0.2.0 step 4-2)',
   [`${M}credit-allowance.service.ts#giveBack creditAllowanceUse.findMany`]: "one order's uses on one day: the kinds (two)",
   [`${M}credit-allowance.service.ts#orderAllowance creditAllowanceUse.findMany`]: "one order's uses of one allowance, a day's kinds each",
   [`${M}credit-allowance.service.ts#usedOn creditAllowanceDay.findMany`]: 'one day of each allowance of a page (unique by allowance and day)',

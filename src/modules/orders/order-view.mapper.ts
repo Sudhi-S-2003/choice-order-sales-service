@@ -1,7 +1,8 @@
-import { OrderAuditLog, OrderClaim, OrderItem, OrderStatus, Prisma, SalesOrder } from '@prisma/client';
+import { OrderAuditLog, OrderClaim, OrderItem, OrderStatus, Prisma, RecordOrigin, SalesOrder } from '@prisma/client';
 import { EDITABLE_STATUSES } from '../../common/constants/business.constants';
 import { priceNumber } from '../../common/utils/customer-price.util';
 import { toNumber } from '../../common/utils/money.util';
+import { freightAmounts } from '../../common/utils/gst-calc.util';
 import { businessDateOf, fromDbDate } from '../../common/utils/date.util';
 import { placeOfSupplyLabel } from '../../common/utils/gst-states.util';
 import { PriceApproval, shortShelfApproved } from './price-check';
@@ -23,12 +24,22 @@ const qty = (v: Prisma.Decimal | null) => (v === null ? null : Number(v.toFixed(
 // Past these a trip has been released: the truck is no longer loading this order
 const OFF_THE_BAY: OrderStatus[] = ['ASSIGNED_TO_VEHICLE', 'OUT_FOR_DELIVERY', 'DELIVERED', 'RETURNED_TO_DEPOT', 'COMPLETED_COUNTER', 'CANCELLED'];
 
-/** Billing can still edit, revoke or ask for a recheck: nothing is invoiced yet. An invoiced order is never editable. */
-export const isEditable = (o: Pick<SalesOrder, 'status' | 'invoiceNo'>) => EDITABLE_STATUSES.includes(o.status) && !o.invoiceNo;
+/**
+ * Billing can still edit, revoke or ask for a recheck: nothing is invoiced yet. An invoiced order is never editable. Invoiced is the
+ * state (invoicedAt, 0.2.0 piece 13), never the number.
+ */
+export const isEditable = (o: Pick<SalesOrder, 'status' | 'invoicedAt'>) => EDITABLE_STATUSES.includes(o.status) && !o.invoicedAt;
 
 /** An order returned to the depot, already invoiced, on a truck being loaded again. */
-export const isReloading = (o: Pick<SalesOrder, 'status' | 'invoiceNo' | 'releasedAt'>) =>
-  !!o.invoiceNo && !!o.releasedAt && (o.status === OrderStatus.LOADING || o.status === OrderStatus.LOAD_CHECKED);
+export const isReloading = (o: Pick<SalesOrder, 'status' | 'invoicedAt' | 'releasedAt'>) =>
+  !!o.invoicedAt && !!o.releasedAt && (o.status === OrderStatus.LOADING || o.status === OrderStatus.LOAD_CHECKED);
+
+/**
+ * An order invoiced on a truck being loaded that was never released (0.2.0 step 5-11b, D2-60): a release numbered it and did not
+ * finish. Its invoice stands; billing may still take it off the truck, and it goes back to the depot keeping the invoice.
+ */
+export const isInvoicedUnreleased = (o: Pick<SalesOrder, 'status' | 'invoicedAt' | 'releasedAt'>) =>
+  !!o.invoicedAt && !o.releasedAt && (o.status === OrderStatus.LOADING || o.status === OrderStatus.LOAD_CHECKED);
 
 /** What the driver still has to collect: zero for credit sales and once paid. */
 export function collectable(o: Pick<SalesOrder, 'deliveryRequired' | 'paymentMode' | 'grandTotal' | 'amountReceived'>): number {
@@ -38,13 +49,19 @@ export function collectable(o: Pick<SalesOrder, 'deliveryRequired' | 'paymentMod
 }
 
 /**
- * Delivered on a later business day (IST) than the wanted-by date; null until delivered. No wanted-by date is never late,
- * as the dashboard's on-time figure counts it. GET /orders?late= applies the same rule in the database (order-list-filters.ts).
+ * Delivered on a later business day (IST) than the wanted-by date. No wanted-by date is never late, as the dashboard's on-time
+ * figure counts it. Stored with the delivery as "deliveredLate" (0.2.0 step 5-15, Q17), which GET /orders?late= reads on
+ * ("companyId", "deliveredLate", "deliveredAt" DESC, id DESC).
  */
-export function isDeliveredLate(o: Pick<SalesOrder, 'deliveredAt' | 'wantedBy'>): boolean | null {
+export function deliveredLateOf(deliveredAt: Date, wantedBy: Date | null): boolean {
+  const wanted = fromDbDate(wantedBy);
+  return wanted !== null && businessDateOf(deliveredAt) > wanted;
+}
+
+/** Whether the order was delivered late (deliveredLateOf): the stored value; null until delivered. */
+export function isDeliveredLate(o: Pick<SalesOrder, 'deliveredAt' | 'wantedBy' | 'deliveredLate'>): boolean | null {
   if (!o.deliveredAt) return null;
-  const wantedBy = fromDbDate(o.wantedBy);
-  return wantedBy !== null && businessDateOf(o.deliveredAt) > wantedBy;
+  return o.deliveredLate ?? deliveredLateOf(o.deliveredAt, o.wantedBy);
 }
 
 /** A staff member named as the audit trail names them: null when there is no id or the staff directory has no name for it. */
@@ -94,6 +111,12 @@ export function toItemView(i: OrderItem) {
 const pickedLabel = (i: Pick<OrderItem, 'pickedBatchNumber' | 'pickedLot'>) =>
   i.pickedBatchNumber ? ((i.pickedLot ?? 1) > 1 ? `${i.pickedBatchNumber} (lot ${i.pickedLot})` : i.pickedBatchNumber) : null;
 
+/** Freight's GST split as the order's own engine works it out (gst-calc.util freightAmounts): 0 when there is no freight. */
+export function freightGstView(extraCharges: Prisma.Decimal, isInterState: boolean) {
+  const f = freightAmounts(extraCharges, isInterState);
+  return { freightCgst: toNumber(f.cgstAmount), freightSgst: toNumber(f.sgstAmount), freightIgst: toNumber(f.igstAmount) };
+}
+
 function derivedFields(o: SalesOrder) {
   return {
     editable: isEditable(o),
@@ -118,6 +141,7 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
     sisterCompany: o.sisterCompany,
     customerId: o.customerId,
     customerName: o.customerName,
+    customerType: o.customerType,
     status: o.status,
     priority: o.priority,
     paymentMode: o.paymentMode,
@@ -150,6 +174,8 @@ export function toOrderSummary(o: SalesOrder & { _count?: { items: number } }) {
     billingAgentId: o.billingAgentId,
     // Who is responsible at the billing stages: the handover moves this, never the clerk who raised it
     billingOwnerId: o.billingOwnerId ?? o.billingAgentId,
+    // D2-40: CHOICE_ERP made in the app, TALLY typed in Tally and brought in (the "From Tally" badge)
+    origin: o.origin,
     ...derivedFields(o),
     createdAt: o.createdAt.toISOString(),
     updatedAt: o.updatedAt.toISOString(),
@@ -179,11 +205,11 @@ export function toClaimView(c: OrderClaim) {
 export type ClaimView = ReturnType<typeof toClaimView>;
 
 /**
- * An invoiced sale: numbered, invoiced on a business date, released on a trip or completed at the counter (releasedAt), and not
- * cancelled. An invoice minted early (POST /orders/:id/mint-invoice) is not a sale until it is released.
+ * An invoiced sale: invoiced (invoicedAt, the state; 0.2.0 piece 13) on a business date, released on a trip or completed at the
+ * counter (releasedAt), and not cancelled. An invoice minted early (POST /orders/:id/mint-invoice) is not a sale until it is released.
  */
-export function isInvoicedSale(o: Pick<SalesOrder, 'invoiceNo' | 'invoiceDate' | 'releasedAt' | 'status'>): boolean {
-  return !!o.invoiceNo && !!o.invoiceDate && !!o.releasedAt && o.status !== OrderStatus.CANCELLED;
+export function isInvoicedSale(o: Pick<SalesOrder, 'invoicedAt' | 'invoiceDate' | 'releasedAt' | 'status'>): boolean {
+  return !!o.invoicedAt && !!o.invoiceDate && !!o.releasedAt && o.status !== OrderStatus.CANCELLED;
 }
 
 /** The order as GET /orders/:id gives it. claims: the order's claim tags (A10), a whole-sale tag on the order, a line's on the line. */
@@ -203,6 +229,7 @@ export function toOrderView(o: OrderWithItems, claims: OrderClaim[] = []) {
     sisterCompany: o.sisterCompany,
     customerId: o.customerId,
     customerName: o.customerName,
+    customerType: o.customerType,
     customerGstin: o.customerGstin,
     billingAgentId: o.billingAgentId,
     // Who is responsible at the billing stages: the handover moves this, never the clerk who raised it
@@ -221,11 +248,27 @@ export function toOrderView(o: OrderWithItems, claims: OrderClaim[] = []) {
     placeOfSupply: o.placeOfSupply,
     placeOfSupplyLabel: placeOfSupplyLabel(o.placeOfSupply),
     isInterState: o.isInterState,
+    // Where the goods go when not the customer's address (0.2.0 D2-52), null without one; third party delivery keeps the place of
+    // supply on the customer's state
+    shipTo: o.shipToName
+      ? {
+          name: o.shipToName,
+          address: o.shipToAddress,
+          city: o.shipToCity,
+          pincode: o.shipToPincode,
+          stateCode: o.shipToStateCode,
+          stateLabel: o.shipToStateCode ? placeOfSupplyLabel(o.shipToStateCode) : null,
+          gstin: o.shipToGstin,
+        }
+      : null,
+    thirdPartyDelivery: o.thirdPartyDelivery,
     subtotal: toNumber(o.subtotal),
     cgstAmount: toNumber(o.cgstAmount),
     sgstAmount: toNumber(o.sgstAmount),
     igstAmount: toNumber(o.igstAmount),
     extraCharges: toNumber(o.extraCharges),
+    // Freight's GST at 18%, SAC 9965 (0.2.0 D2-52): inside grandTotal, never in the goods' cgst, sgst and igst above
+    ...freightGstView(o.extraCharges, o.isInterState),
     discountAmount: toNumber(o.discountAmount),
     discountReason: o.discountReason,
     discountNote: o.discountNote,
@@ -269,9 +312,11 @@ export function toOrderView(o: OrderWithItems, claims: OrderClaim[] = []) {
     cancelledAt: o.cancelledAt?.toISOString() ?? null,
     einvoice: o.einvoice,
     ewayBill: o.ewayBill,
-    // The demo's tallyOrigin: set only on a sale brought in from Tally
+    // D2-40: CHOICE_ERP made in the app, TALLY typed in Tally and brought in (the "From Tally" badge)
+    origin: o.origin,
+    // The demo's tallyOrigin: set only on a sale brought in from Tally (origin TALLY), with its voucher, when and who
     tallyOrigin:
-      o.tallyMasterId == null
+      o.origin !== RecordOrigin.TALLY
         ? null
         : { masterId: o.tallyMasterId, voucherNo: o.tallyVoucherNo, broughtInAt: o.tallyBroughtInAt?.toISOString() ?? null, broughtInBy: o.tallyBroughtInBy },
     // The claim tag on the whole sale (A10), else null; each line carries its own

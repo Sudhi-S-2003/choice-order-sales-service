@@ -6,6 +6,7 @@ import './pg-types';
 import { Prisma } from '@prisma/client';
 import { ERROR_CODES } from '../../common/constants/business.constants';
 import { PriceLevelFact } from '../../common/utils/customer-price.util';
+import { noRowForNonUuid } from '../../common/utils/uuidv7.util';
 
 /** The batches one pricing call reads at most, as inventory's own allocation (MAX_RESERVE_BATCHES). */
 const MAX_PRICED_BATCHES = 2000;
@@ -102,6 +103,7 @@ export class InventoryReaderService implements OnModuleDestroy {
       query_timeout: 3_000,
       application_name: 'order-sales-service',
     });
+    noRowForNonUuid(this.pool, this.logger);
     this.pool.on('error', (err) => this.logger.error(`Inventory read pool error: ${err.message}`));
   }
 
@@ -113,7 +115,7 @@ export class InventoryReaderService implements OnModuleDestroy {
     if (itemIds.length === 0) return new Map();
     const rows = await this.query(
       `SELECT item_id, sku, name, primary_uom, hsn_code, gst_rate, dormant, mrp, uom_precision, brand_id, category_id
-         FROM v_catalog_items WHERE item_id = ANY($1::text[])`,
+         FROM v_catalog_items WHERE item_id = ANY($1::uuid[])`,
       [itemIds],
     );
     return new Map(
@@ -148,21 +150,21 @@ export class InventoryReaderService implements OnModuleDestroy {
   /** The survivors of those of these brands and categories that were merged: a customer's rule on one is a rule on its survivor. */
   async mergedInto(taxonIds: string[]): Promise<Map<string, string>> {
     if (taxonIds.length === 0) return new Map();
-    const rows = await this.query(`SELECT taxon_id, merged_into_id FROM v_item_taxa WHERE taxon_id = ANY($1::text[]) AND merged_into_id IS NOT NULL`, [taxonIds]);
+    const rows = await this.query(`SELECT taxon_id, merged_into_id FROM v_item_taxa WHERE taxon_id = ANY($1::uuid[]) AND merged_into_id IS NOT NULL`, [taxonIds]);
     return new Map(rows.map((r) => [r.taxon_id as string, r.merged_into_id as string]));
   }
 
   /** Which of these godowns exist in this company's book. */
   async godownsIn(companyId: string, godownIds: string[]): Promise<Set<string>> {
     if (godownIds.length === 0) return new Set();
-    const rows = await this.query(`SELECT godown_id FROM v_godowns WHERE company_id = $1 AND godown_id = ANY($2::text[])`, [companyId, godownIds]);
+    const rows = await this.query(`SELECT godown_id FROM v_godowns WHERE company_id = $1 AND godown_id = ANY($2::uuid[])`, [companyId, godownIds]);
     return new Set(rows.map((r: any) => r.godown_id));
   }
 
   /** Godown names in this company's book, by id: the wording of a refusal names the godown. */
   async godownNames(companyId: string, godownIds: string[]): Promise<Map<string, string>> {
     if (godownIds.length === 0) return new Map();
-    const rows = await this.query(`SELECT godown_id, name FROM v_godowns WHERE company_id = $1 AND godown_id = ANY($2::text[])`, [companyId, godownIds]);
+    const rows = await this.query(`SELECT godown_id, name FROM v_godowns WHERE company_id = $1 AND godown_id = ANY($2::uuid[])`, [companyId, godownIds]);
     return new Map(rows.map((r: any) => [r.godown_id, r.name ?? r.godown_id]));
   }
 
@@ -172,7 +174,7 @@ export class InventoryReaderService implements OnModuleDestroy {
   async availableStock(itemIds: string[]): Promise<Map<string, Prisma.Decimal>> {
     if (itemIds.length === 0) return new Map();
     const rows = await this.query(
-      `SELECT item_id, godown_id, available FROM v_item_stock WHERE item_id = ANY($1::text[])`,
+      `SELECT item_id, godown_id, available FROM v_item_stock WHERE item_id = ANY($1::uuid[])`,
       [itemIds],
     );
     return new Map(rows.map((r) => [`${r.item_id}|${r.godown_id}`, new Prisma.Decimal(r.available)]));
@@ -185,7 +187,7 @@ export class InventoryReaderService implements OnModuleDestroy {
     if (itemIds.length === 0) return new Map();
     const rows = await this.query(
       `SELECT item_id, price_level, unit_price FROM v_item_prices
-        WHERE company_id = $1 AND item_id = ANY($2::text[])`,
+        WHERE company_id = $1 AND item_id = ANY($2::uuid[])`,
       [companyId, itemIds],
     );
     const byItem = new Map<string, Record<string, Prisma.Decimal>>();
@@ -204,7 +206,7 @@ export class InventoryReaderService implements OnModuleDestroy {
   async itemCosts(companyId: string, itemIds: string[]): Promise<Map<string, Prisma.Decimal>> {
     if (itemIds.length === 0) return new Map();
     const rows = await this.query(
-      `SELECT item_id, last_purchase_rate FROM v_item_cost WHERE company_id = $1 AND item_id = ANY($2::text[])`,
+      `SELECT item_id, last_purchase_rate FROM v_item_cost WHERE company_id = $1 AND item_id = ANY($2::uuid[])`,
       [companyId, itemIds],
     );
     return new Map(rows.map((r) => [r.item_id, new Prisma.Decimal(r.last_purchase_rate ?? 0)]));
@@ -222,8 +224,8 @@ export class InventoryReaderService implements OnModuleDestroy {
     const rows = await this.query(
       `SELECT batch_id, item_id, godown_id, batch_number, lot, expiry_date::text AS expiry_date, qty_free, cost_rate
          FROM v_batch_costs
-        WHERE company_id = $1 AND item_id = ANY($2::text[])
-          AND ((expiry_date > $3::date AND qty_free > 0) OR batch_id = ANY($4::text[]))
+        WHERE company_id = $1 AND item_id = ANY($2::uuid[])
+          AND ((expiry_date > $3::date AND qty_free > 0) OR batch_id = ANY($4::uuid[]))
         ORDER BY item_id, expiry_date, batch_id
         LIMIT ${MAX_PRICED_BATCHES}`,
       [companyId, itemIds, today, named],
@@ -292,14 +294,14 @@ export class InventoryReaderService implements OnModuleDestroy {
    */
   async batchOrigins(batchIds: string[]): Promise<BatchOrigin[]> {
     if (batchIds.length === 0) return [];
-    const rows = await this.query(`SELECT batch_id, grn_line_id, origin FROM v_batch_origin WHERE batch_id = ANY($1::text[])`, [batchIds]);
+    const rows = await this.query(`SELECT batch_id, grn_line_id, origin FROM v_batch_origin WHERE batch_id = ANY($1::uuid[])`, [batchIds]);
     return rows.map((r) => ({ batchId: r.batch_id, grnLineId: r.grn_line_id ?? null, origin: r.origin }));
   }
 
   /** The item master's brand of each of these items (v_analytics_items, by its key; no cost); an item with none is left out. */
   async itemBrands(itemIds: string[]): Promise<Map<string, ItemBrand>> {
     if (itemIds.length === 0) return new Map();
-    const rows = await this.query(`SELECT item_id, brand_id, brand FROM v_analytics_items WHERE item_id = ANY($1::text[])`, [itemIds]);
+    const rows = await this.query(`SELECT item_id, brand_id, brand FROM v_analytics_items WHERE item_id = ANY($1::uuid[])`, [itemIds]);
     return new Map(rows.filter((r) => r.brand_id).map((r) => [r.item_id as string, { brandId: r.brand_id as string, brand: r.brand as string }]));
   }
 

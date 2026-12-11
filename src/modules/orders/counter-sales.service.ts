@@ -1,5 +1,5 @@
-import { BadRequestException, Injectable, ConflictException, HttpException, ServiceUnavailableException, Logger } from '@nestjs/common';
-import { CreditStatus, OrderStatus, Prisma } from '@prisma/client';
+import { BadRequestException, Injectable, ConflictException, HttpException, InternalServerErrorException, ServiceUnavailableException, Logger } from '@nestjs/common';
+import { CreditStatus, OrderStatus, Prisma, RecordOrigin } from '@prisma/client';
 import { PrismaService } from '../../infrastructure/database/prisma.service';
 import { CustomerClient, TenderComponent } from '../../infrastructure/clients/customer.client';
 import { ComplianceClient, GeneratedDocuments } from '../../infrastructure/clients/compliance.client';
@@ -8,13 +8,12 @@ import { ComplianceSettingsReaderService } from '../../infrastructure/readers/co
 import { act, OrderLifecycleService, Actor } from './order-lifecycle.service';
 import { OrderPricingService, PricedLine } from './order-pricing.service';
 import { countOf } from '../../common/utils/plural.util';
-import { assertCustomerActive, assertCustomerInBook, channelAuditNote, channelPriceLevel, resolveOrderChannel } from './channel-policy';
+import { invoiceText } from '../../common/utils/invoice-number.util';
+import { assertCustomerActive, assertCustomerInBook, channelAuditNote, channelPriceLevel, resolveOrderChannel, placeOfSupplyOf, deliveryOf, shipToData } from './channel-policy';
 import { allowanceMayPass, assessCredit, CreditCoverage, coveredAmount, isCovered, NO_COVERAGE } from './credit-policy';
 import { OrdersService } from './orders.service';
 import { CreditAllowanceService } from './credit-allowance.service';
-import { CounterSaleDto, CounterPaymentDto, ListOrderReceiptsQueryDto } from './dto/order.dto';
-import { boundedList } from '../../common/dto/bounded-list';
-import { dateRange, searchAcross } from '../../common/dto/list-query';
+import { CounterSaleDto, CounterPaymentDto } from './dto/order.dto';
 import {
   COUNTER_COMPLETABLE_STATUSES,
   ERROR_CODES,
@@ -92,8 +91,10 @@ export class CounterSalesService {
     if (!ownCustomer) assertCustomerActive(customer);
     const channel = resolveOrderChannel(customer, input.channel, input.channelReason);
     const seriesPrefix = seriesPrefixFor(companyId, channel.channel);
-    const { companyStateCode } = await this.settings.getSettings(companyId);
-    const stateCode = customer.stateCode || companyStateCode;
+    const { companyStateCode, settingsVersion } = await this.settings.getSettings(companyId);
+    // A counter sale may carry a Ship to too (a draft made with one is sold as it was saved; 0.2.0 D2-52)
+    const shipTo = shipToData(input.shipTo, input.thirdPartyDelivery);
+    const stateCode = placeOfSupplyOf(customer, deliveryOf(shipTo));
     const isInterState = stateCode !== companyStateCode;
 
     await this.pricing.assertLevel(companyId, input.priceLevel, saved?.priceLevel);
@@ -130,6 +131,7 @@ export class CounterSalesService {
       sisterCompany: customer.sisterCompany,
       customerId: input.customerId,
       customerName: customer.name,
+      customerType: customer.customerType,
       customerGstin: customer.gstin,
       priceLevel,
       priority: input.priority,
@@ -139,6 +141,9 @@ export class CounterSalesService {
       deliveryRequired: false,
       placeOfSupply: stateCode,
       isInterState,
+      ...shipTo,
+      // The settings version the sale was priced under (0.2.0 D2-47, for audit)
+      settingsVersion,
       ...this.orders.totalsData(totals),
       discountReason: discount.reason,
       discountNote: discount.note,
@@ -189,7 +194,7 @@ export class CounterSalesService {
       return { draft: order, issuedAt: startedAt ?? order.createdAt };
     });
 
-    let receipt: { id: string; receiptNo: string } | null;
+    let receipt: { id: string; receiptNo: string | null } | null;
     try {
       receipt = await this.mintReceipt(token, companyId, draft, payment);
     } catch (err) {
@@ -208,8 +213,10 @@ export class CounterSalesService {
     }
 
     // The sale's own moment on every attempt, so a retry cannot move the document to another GST month
-    const invoice = await this.mintInvoice(token, companyId, draft, issuedAt);
-    const completed = await this.complete(draft, actor, payment, receipt, invoice, issuedAt, customer, 'COUNTER_SALE');
+    const completed = await this.afterReceipt(draft, async () => {
+      const invoice = await this.mintInvoice(token, companyId, draft, issuedAt);
+      return this.complete(draft, actor, payment, receipt, invoice, issuedAt, customer, 'COUNTER_SALE');
+    });
     return {
       ...toOrderView(completed),
       orderId: completed.id,
@@ -235,6 +242,7 @@ export class CounterSalesService {
           sisterCompany: saved.sisterCompany,
           customerId: saved.customerId,
           customerName: saved.customerName,
+          customerType: saved.customerType,
           customerGstin: saved.customerGstin,
           priceLevel: saved.priceLevel,
           priority: saved.priority,
@@ -288,8 +296,8 @@ export class CounterSalesService {
         details: { orderId: order.id, receiptNo: order.receiptNo, invoiceNo: order.invoiceNo },
       });
     }
-    // A sale brought in from Tally keeps Tally's number and takes no IRN: only repeating the bring-in finishes it
-    if (order.tallyMasterId != null) {
+    // A sale brought in from Tally (D2-40 origin TALLY) keeps Tally's number and takes no IRN: only repeating the bring-in finishes it
+    if (order.origin === RecordOrigin.TALLY) {
       throw new ConflictException({
         error: ERROR_CODES.BROUGHT_IN_FROM_TALLY,
         message: `${order.orderNo} is being brought in from Tally. Bring it into the app again from the Tally console to finish it.`,
@@ -318,9 +326,11 @@ export class CounterSalesService {
     if (!saleInFlight) await this.assertNoExpiredPick(companyId, order);
     const receipt = await this.mintReceipt(token, companyId, order, payment);
 
-    const issuedAt = saleInFlight ? await this.saleStartedAt(order) : new Date();
-    const invoice = await this.mintInvoice(token, companyId, order, issuedAt);
-    const completed = await this.complete(order, actor, payment, receipt, invoice, issuedAt, customer, saleInFlight ? 'COUNTER_SALE' : 'COUNTER_COMPLETE');
+    const completed = await this.afterReceipt(order, async () => {
+      const issuedAt = saleInFlight ? await this.saleStartedAt(order) : new Date();
+      const invoice = await this.mintInvoice(token, companyId, order, issuedAt);
+      return this.complete(order, actor, payment, receipt, invoice, issuedAt, customer, saleInFlight ? 'COUNTER_SALE' : 'COUNTER_COMPLETE');
+    });
     return {
       id: completed.id,
       orderId: completed.id,
@@ -349,47 +359,6 @@ export class CounterSalesService {
       message: `Expired stock cannot be sold, so nothing was invoiced. ${order.orderNo}: ${named.join('; ')}. Ask for a recheck of ${order.orderNo}: the godown flags the batch as expired and billing has the line picked again.`,
       details: { orderId: order.id, batches: expired.map((b) => ({ orderId: order.id, orderNo: order.orderNo, ...b })) },
     });
-  }
-
-  async listReceipts(companyId: string, query: ListOrderReceiptsQueryDto) {
-    const where: Prisma.SalesOrderWhereInput = { companyId, receiptNo: { not: null } };
-    if (query.customerId) where.customerId = query.customerId;
-    if (query.paymentMode) where.paymentMode = query.paymentMode;
-    if (query.channel) where.channel = query.channel;
-    // completedAt is set with receiptNo by complete() and never cleared, so a receipt always has it and the sort is not nullable
-    const completedAt = dateRange(query.from, query.to);
-    if (completedAt) where.completedAt = completedAt;
-    const or = searchAcross(query.search, ['receiptNo', 'orderNo', 'invoiceNo', 'customerName']);
-    if (or) where.OR = or;
-    // page or cursor on (completedAt, id), on the receipts' own partial indexes: "receiptNo" IS NOT NULL is their condition (AGENT.md §3.3)
-    const { rows: orders, pagination, nextCursor } = await boundedList(
-      query,
-      { sortBy: query.sortBy, sortOrder: query.sortOrder, nullable: false, date: true },
-      where,
-      (args) => this.prisma.salesOrder.findMany(args),
-      (args) => this.prisma.salesOrder.count(args),
-    );
-
-    const items = orders.map((o) => {
-      const components = Array.isArray(o.paymentComponents) ? (o.paymentComponents as Array<{ mode?: string }>) : [];
-      const modes = [...new Set(components.map((c) => c?.mode).filter(Boolean))];
-      return {
-        id: o.receiptId,
-        receiptNo: o.receiptNo,
-        orderId: o.id,
-        orderNo: o.orderNo,
-        invoiceNo: o.invoiceNo,
-        customerId: o.customerId,
-        customerName: o.customerName,
-        amount: toNumber(o.amountReceived),
-        mode: modes.length > 1 ? 'SPLIT' : modes[0] ?? null,
-        paymentComponents: components,
-        changeReturned: o.changeReturned === null ? 0 : toNumber(o.changeReturned),
-        issuedBy: o.completedBy ?? o.billingOwnerId ?? o.billingAgentId,
-        createdAt: (o.completedAt ?? o.updatedAt).toISOString(),
-      };
-    });
-    return { items, pagination, nextCursor };
   }
 
   /**
@@ -502,6 +471,32 @@ export class CounterSalesService {
   }
 
   /** One receipt for what was paid now. An invoice wholly on account has none. */
+  /**
+   * Everything after the receipt (0.2.0 F5). The receipt stands, so every failure here names the order, whatever it is: without
+   * orderId the till cannot tell the sale exists, and a second Confirm would sell it again. A refusal keeps its own code with
+   * orderId and orderNo added; any other fault (the database, a lost connection) becomes 500 SALE_IN_PROGRESS, whose message
+   * says not to re-enter the sale and how to finish it.
+   */
+  private async afterReceipt<T>(order: { id: string; orderNo: string }, finish: () => Promise<T>): Promise<T> {
+    try {
+      return await finish();
+    } catch (err) {
+      const named = { orderId: order.id, orderNo: order.orderNo };
+      if (err instanceof HttpException) {
+        const response = err.getResponse();
+        const body = typeof response === 'string' ? { message: response } : (response as Record<string, unknown>);
+        const details = body.details && typeof body.details === 'object' ? body.details : {};
+        throw new HttpException({ ...body, details: { ...details, ...named } }, err.getStatus());
+      }
+      this.logger.error(`Counter sale ${order.orderNo} failed after its receipt: ${(err as Error)?.message ?? err}`, (err as Error)?.stack);
+      throw new InternalServerErrorException({
+        error: ERROR_CODES.SALE_IN_PROGRESS,
+        message: `${order.orderNo} was not finished after its receipt. Do not re-enter the sale: retry POST /orders/${order.id}/counter-complete`,
+        details: named,
+      });
+    }
+  }
+
   private async mintReceipt(token: string, companyId: string, order: { id: string; customerId: string }, payment: SettledPayment) {
     if (payment.paid.lte(0)) return null;
     return this.customers.recordCounterReceipt(token, companyId, {
@@ -552,14 +547,15 @@ export class CounterSalesService {
   /**
    * Completes the sale: the order, its audit entry and the events in one transaction. counter_completed takes the stock in the
    * godown; charged_to_account puts the part on account on the customer's ledger. The part on account is due by the customer's
-   * terms from the invoice date (invoiceDueDate, the same helper as a trip release), stored and sent in both events. `tally`
-   * marks a sale brought in from Tally: both events say so (fromTally, tallyMasterId) and tallyBroughtInAt is stamped.
+   * terms from the invoice date (invoiceDueDate, the same helper as a trip release), stored and sent in both events. A sale brought
+   * in from Tally (origin TALLY, D2-40): both events say so (fromTally, tallyMasterId), tallyBroughtInAt is stamped, and `tally`
+   * (its voucher) words the audit note.
    */
   async complete(
     order: OrderWithItems,
     actor: Actor,
     payment: SettledPayment,
-    receipt: { id: string; receiptNo: string } | null,
+    receipt: { id: string; receiptNo: string | null } | null,
     invoice: GeneratedDocuments,
     issuedAt: Date,
     customer: CustomerCreditSnapshot,
@@ -568,15 +564,18 @@ export class CounterSalesService {
   ): Promise<OrderWithItems> {
     const now = new Date();
     const onAccount = payment.credit.gt(0);
+    // The sale completes at once: the invoice may still wait for Tally's number (0.2.0 step 4-2), and so may the receipt (4-3)
     const note = tally
-      ? `Invoice ${invoice.invoiceNo} brought in from Tally (voucher ${tally.voucherNo ?? 'with no number'}, master id ${tally.masterId}), on account; no IRN: any IRN is Tally's business`
-      : `Invoice ${invoice.invoiceNo}${receipt ? `, receipt ${receipt.receiptNo}` : ''} (${payment.paymentMode})`;
-    const origin = tally ? { fromTally: true, tallyMasterId: tally.masterId } : {};
+      ? `Invoice ${invoiceText(invoice.invoiceNo)} brought in from Tally (voucher ${tally.voucherNo ?? 'with no number'}, master id ${tally.masterId}), on account; no IRN: any IRN is Tally's business`
+      : `Invoice ${invoiceText(invoice.invoiceNo)}${receipt ? `, receipt ${invoiceText(receipt.receiptNo)}` : ''} (${payment.paymentMode})`;
+    // The events' keys stay (fromTally, tallyMasterId); "from Tally" is the order's origin (D2-40, 0.2.0 step 4-4)
+    const fromTally = order.origin === RecordOrigin.TALLY;
+    const tallyMarks = fromTally ? { fromTally: true, tallyMasterId: order.tallyMasterId ?? tally?.masterId ?? null } : {};
     return this.prisma.$transaction(async (tx) => {
       // The on-account part the supervisor's allowance lets through is taken now, with the status change. Too little left (another
       // bill took it since settlePayment looked): nothing is completed, as any refusal after the receipt
       const claim = payment.allowance ? await this.claimAllowance(tx, order, payment.allowance.amount, receipt, invoice) : null;
-      // document_minted may have arrived already: the document date it stamped wins over this attempt's
+      // document_minted may have arrived already: the document date it stamped wins over this attempt's, and so does its number
       const stamped = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, select: { invoicedAt: true, invoiceDate: true } });
       const invoicedAt = stamped.invoicedAt ?? issuedAt;
       // The invoice's business date, stored once (P9): the minted document's when it came first, else this moment's
@@ -584,7 +583,8 @@ export class CounterSalesService {
       // The part on account is due by the customer's terms from the invoice date (D-C1); nothing on account, no due date
       const due = onAccount ? invoiceDueDate(customer, invoicedAt, issuedAt) : null;
       await this.lifecycle.transition(tx, order, OrderStatus.COMPLETED_COUNTER, actor, act(action, note), {
-        invoiceNo: invoice.invoiceNo,
+        // A number pending from Tally is never written as null: document_minted may have stamped it meanwhile (0.2.0 step 4-2)
+        ...(invoice.invoiceNo ? { invoiceNo: invoice.invoiceNo } : {}),
         invoicedAt,
         invoiceDate: toDbDate(invoiceDate),
         ...(invoice.einvoice ? { einvoice: invoice.einvoice as Prisma.InputJsonValue } : {}),
@@ -600,7 +600,7 @@ export class CounterSalesService {
         ...(action !== 'COUNTER_COMPLETE' ? { creditStatus: onAccount ? CreditStatus.APPROVED : null } : {}),
         // Passed under the allowance: blocked and let through, not an override
         ...(claim ? { creditStatus: CreditStatus.OVERRIDDEN, creditAllowanceId: claim.allowanceId, creditAllowanceAmount: payment.allowance!.covered.plus(claim.amount) } : {}),
-        ...(tally ? { tallyBroughtInAt: now } : {}),
+        ...(fromTally ? { tallyBroughtInAt: now } : {}),
         paymentMode: payment.paymentMode,
         paymentReference: payment.paymentReference,
         paymentComponents: payment.components as unknown as Prisma.InputJsonArray,
@@ -610,7 +610,7 @@ export class CounterSalesService {
       if (claim) await this.allowances.record(tx, claim, { id: order.id, customerName: customer.name }, OrderStatus.COMPLETED_COUNTER, actor);
       const einvoice = invoice.einvoice as { irn?: string | null; ackNo?: string | null } | null | undefined;
       if (einvoice?.irn) {
-        const detail = `${invoice.invoiceNo}: IRN ${einvoice.irn.slice(0, 12)}…, Ack ${einvoice.ackNo ?? ''}`;
+        const detail = `${invoiceText(invoice.invoiceNo)}: IRN ${einvoice.irn.slice(0, 12)}…, Ack ${einvoice.ackNo ?? ''}`;
         await this.lifecycle.audit(tx, order.id, OrderStatus.COMPLETED_COUNTER, OrderStatus.COMPLETED_COUNTER, actor, act('EINVOICE_GENERATED', detail));
       }
       const row = await tx.salesOrder.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
@@ -633,10 +633,10 @@ export class CounterSalesService {
         items: eventItems(row.items),
         // Sold from the shelf now, not from a pick: a card an earlier submit of this draft left holds nothing of the sale
         instant: action !== 'COUNTER_COMPLETE',
-        ...origin,
+        ...tallyMarks,
       });
       // The lines billed off their list or customer rate, now that the sale is invoiced (A9): never at submit
-      await this.lifecycle.publishInvoiceRates(tx, row, { invoiceNo: row.invoiceNo!, invoiceDate }, actor.id);
+      await this.lifecycle.publishInvoiceRates(tx, row, { invoiceNo: row.invoiceNo, invoiceDate }, actor.id);
       if (onAccount) {
         await this.lifecycle.publish(tx, KAFKA_EVENTS.ORDER_CHARGED_TO_ACCOUNT, row.id, {
           orderId: row.id,
@@ -650,7 +650,7 @@ export class CounterSalesService {
           invoiceDate,
           dueDate: due!.dueDate,
           tripId: null,
-          ...origin,
+          ...tallyMarks,
         });
       }
       return row;
@@ -662,7 +662,7 @@ export class CounterSalesService {
     tx: Prisma.TransactionClient,
     order: OrderWithItems,
     amount: Prisma.Decimal,
-    receipt: { receiptNo: string } | null,
+    receipt: { receiptNo: string | null } | null,
     invoice: GeneratedDocuments,
   ) {
     await this.lifecycle.lock(tx, order);
@@ -670,7 +670,7 @@ export class CounterSalesService {
     if (claim) return claim;
     throw new ConflictException({
       error: ERROR_CODES.CREDIT_BLOCKED,
-      message: `On-account portion blocked: another bill used the supervisor's allowance for ${order.customerName} meanwhile. ${order.orderNo} is not completed; invoice ${invoice.invoiceNo}${receipt ? ` and receipt ${receipt.receiptNo}` : ''} stand. Do not re-enter the sale: collect the amount or get the supervisor's approval, then retry POST /orders/${order.id}/counter-complete.`,
+      message: `On-account portion blocked: another bill used the supervisor's allowance for ${order.customerName} meanwhile. ${order.orderNo} is not completed; invoice ${invoiceText(invoice.invoiceNo)}${receipt ? ` and receipt ${invoiceText(receipt.receiptNo)}` : ''} stand. Do not re-enter the sale: collect the amount or get the supervisor's approval, then retry POST /orders/${order.id}/counter-complete.`,
       details: { orderId: order.id, orderNo: order.orderNo, invoiceNo: invoice.invoiceNo, receiptNo: receipt?.receiptNo ?? null },
     });
   }
