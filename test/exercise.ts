@@ -2447,6 +2447,12 @@ async function main() {
     });
   };
 
+  await check('the order shows where it was delivered, as the phone gave it; nothing when it gave none', async () => {
+    const at = '8.5241° N, 76.9366° E (±12 m)';
+    assert.strictEqual((toOrderView(order7({ podGeo: at })) as any).podGeo, at);
+    assert.strictEqual((toOrderView(order7({ podGeo: null })) as any).podGeo, null);
+  });
+
   await check('A7 guard walk: the chosen batch first, then earliest expiry; a minimum skips short batches; the order\'s own reservation counts as free', async () => {
     assert.deepStrictEqual(walk7([oil7(10)]), ['72.5'], 'no choice: 6 × 70, 3 × 75, 1 × 80 (the batch expiring today and the other godown left out)');
     assert.deepStrictEqual(walk7([oil7(10, 'b-mid')]), ['72.5'], 'b-mid first (3 × 75), topped up from the earliest: 6 × 70, then 1 × 80');

@@ -307,6 +307,7 @@ export function toOrderView(o: OrderWithItems, claims: OrderClaim[] = []) {
     podReceiverName: o.podReceiverName,
     podPhotoUrl: o.podPhotoUrl,
     podNotes: o.podNotes,
+    podGeo: o.podGeo,
     deliveredByDriverId: o.deliveredByDriverId,
     cancelReason: o.cancelReason,
     cancelledAt: o.cancelledAt?.toISOString() ?? null,
